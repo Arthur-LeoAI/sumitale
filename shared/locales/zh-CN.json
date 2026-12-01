@@ -1098,7 +1098,7 @@
       "import": "导入风格……",
       "imported": "已导入“{{name}}”。",
       "importedOther": "已导入“{{name}}”。它适用于另一种语言的作品，会在那里显示。",
-      "importInvalid": "这个文件不是墨台的风格文件。",
+      "importInvalid": "这个文件不是 $t(brand.name) 的风格文件。",
       "close": "关闭"
     }
   },

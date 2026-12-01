@@ -1,8 +1,7 @@
 {
-  "$comment": "Single source of the product name. Both names are provisional and may change before launch. Internal identifiers (package name, storage keys, data folders) use `codename`, which never changes with the brand.",
+  "$comment": "Product name for all locales. The codename is a stable identifier for serialized data and browser storage.",
   "codename": "novel-studio",
   "name": {
-    "default": "Sumitale",
-    "zh-CN": "墨台"
+    "default": "Sumitale"
   }
 }

@@ -40,8 +40,8 @@ test("interface language switches and is remembered", async ({ page }) => {
 
   await page.getByTestId("locale-select").selectOption("zh-CN");
   await expect(html).toHaveAttribute("lang", "zh-CN");
-  await expect(page.getByTestId("brand-wordmark")).toHaveText(brand.name["zh-CN"]);
-  await expect(page).toHaveTitle(brand.name["zh-CN"]);
+  await expect(page.getByTestId("brand-wordmark")).toHaveText(brand.name.default);
+  await expect(page).toHaveTitle(brand.name.default);
   await expect(page.getByTestId("hero-title")).not.toHaveText(englishHeading);
 
   // Saved for this user on the server and survives a reload.

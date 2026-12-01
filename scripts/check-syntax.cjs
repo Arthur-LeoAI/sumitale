@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const files = ['server.js'];
-for (const directory of ['src', 'public', 'desktop', 'scripts']) {
+for (const directory of ['src', 'public', 'scripts']) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     if (entry.isFile() && /\.(?:js|cjs)$/.test(entry.name)) files.push(path.join(directory, entry.name));
   }

@@ -55,6 +55,12 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - Tables are created on first use from `src/migrations/*.sql`, in the schema `novel_studio` (not `public`, which Supabase publishes through its REST API), with row level security on and no access for Supabase's API roles. Story data is stored as `json`, not `jsonb`, so that key order survives a round trip.
 - Known limits: every write takes one lock row (`storeRevision`), so writes run one at a time, as with the file. Chapter history snapshots, covers and wallpapers are still files under `DATA_DIR`; on a server they need persistent disk or object storage (not done). Stories in an existing `data/db.json` are not copied over; use Settings → backup download, then restore after switching.
 
+## Render preview
+
+- Create a Blueprint from `render.yaml`, then enter `DATABASE_URL` and `DEEPSEEK_API_KEY` as Render secrets. Use the Supabase session pooler URL without TLS query parameters so the driver uses `DATABASE_SSL=verify` and the bundled [Supabase root certificate](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt).
+- Open the preview with the HTTP Basic username `sumitale` and the generated `PREVIEW_PASSWORD` from the Render service's Environment tab. Everyone with this password shares the same writing workspace.
+- Render checks `/healthz` for the built frontend and PostgreSQL connectivity. Text and generation records persist in Supabase. The preview's local files, including covers, wallpapers, and chapter history snapshots, are ephemeral on the free plan.
+
 ## Design tokens and fonts
 
 - Tokens: `web/src/styles/tokens.css` (semantic names only; themes `paper` and `candle` via `html[data-theme]`).

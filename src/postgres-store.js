@@ -66,7 +66,8 @@ function createPostgresStore({ createPool }) {
       await client.query("begin");
       // One migrator at a time, even with several servers starting together.
       await client.query("select pg_advisory_xact_lock(hashtext('novel_studio:migrations'))");
-      await client.query(`create schema if not exists ${SCHEMA}`);
+      const { rows: [schema] } = await client.query("select to_regnamespace($1) as namespace", [SCHEMA]);
+      if (!schema.namespace) await client.query(`create schema ${SCHEMA}`);
       await client.query(`create table if not exists ${SCHEMA}.schema_migrations (version integer primary key, applied_at timestamptz not null default now())`);
       const { rows } = await client.query(`select version from ${SCHEMA}.schema_migrations`);
       const applied = new Set(rows.map((row) => row.version));
@@ -363,6 +364,7 @@ function createPostgresStore({ createPool }) {
   return {
     backend: "postgres",
     ready: ensureReady,
+    async checkConnection() { await query("select 1"); },
     close,
     read,
     write,

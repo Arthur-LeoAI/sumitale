@@ -162,9 +162,13 @@ test("every error helper call in the server uses a code from the catalog", () =>
   assert.deepEqual(unknown, []);
 });
 
-test("the desktop package ships the shared files the server loads at startup", () => {
-  const packaged = require("../package.json").build.files;
-  assert.ok(packaged.includes("shared/**"));
+test("the web package exposes the server factory and keeps shutdown in the host", async () => {
+  assert.equal(require("..").createAppServer, createAppServer);
+  assert.equal((await call("/api/system/shutdown", "POST")).status, 404);
+  const { status, body } = await call("/api");
+  assert.equal(status, 200);
+  assert.equal(body.name, brand.name.default);
+  assert.equal(body.desktop, false);
 });
 
 test("quota, conflict and validation guards answer with their own codes, not a 500", async () => {

@@ -19,7 +19,7 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - The application reads the primary product name from `shared/brand.json` as `name.default` ("Sumitale").
 - Internal identifiers use `codename` ("novel-studio"): npm package name, browser storage keys (`novel-studio:*`).
 - The frontend reads it through `web/src/brand.ts`; translations reference it as `$t(brand.name)`.
-- Sumitale is the public name across locales, desktop releases, and the classic workspace. The desktop data folder, application ID, backup compatibility and storage keys retain their established identifiers so existing installs can open the same data.
+- Sumitale is the public name across locales and in the classic workspace. The backup reader and browser storage retain their established formats and identifiers.
 
 ## Languages
 
@@ -60,6 +60,12 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - Create a Blueprint from `render.yaml`, then enter `DATABASE_URL` and `DEEPSEEK_API_KEY` as Render secrets. Use the Supabase session pooler URL without TLS query parameters so the driver uses `DATABASE_SSL=verify` and the bundled [Supabase root certificate](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt).
 - Open the preview with the HTTP Basic username `sumitale` and the generated `PREVIEW_PASSWORD` from the Render service's Environment tab. Everyone with this password shares the same writing workspace.
 - Render checks `/healthz` for the built frontend and PostgreSQL connectivity. Text and generation records persist in Supabase. The preview's local files, including covers, wallpapers, and chapter history snapshots, are ephemeral on the free plan.
+
+## Future desktop integration
+
+- Build the frontend into `web/dist` and reuse the existing Node.js service. Set `DATA_FILE` and `ENV_FILE` to app-private writable paths before loading `server.js`. The existing HTTP API, AI providers, and storage backends then serve the desktop shell as they serve the browser.
+- Use `createAppServer()` to start the service on `127.0.0.1` with an OS-assigned port. The host should wait for the frontend to become available, open that origin in its web view, and close the service when the app exits. Keep native capabilities behind a narrow interface and manage the process lifecycle in the host.
+- Support the existing backup format. For upgrades from the previous Windows app, recognize `%APPDATA%\墨台\`, preserve existing work and settings, and test a non-overwriting migration before releasing. The [previous desktop implementation](https://github.com/Arthur-LeoAI/sumitale/tree/8923812f0ef349e2246d6774fde0accf856c3330/desktop) is a reference for the original layout and migration behavior.
 
 ## Design tokens and fonts
 

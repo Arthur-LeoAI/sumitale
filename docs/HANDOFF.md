@@ -31,7 +31,7 @@
 - 支持续写、扩写、润色、章节标题、灵感、大纲、封面生成等小说创作能力。
 - 支持文本 AI 接口和图片 AI 接口分别配置。
 - 保持本地数据私有，GitHub 只同步程序代码，不同步小说正文和 API Key。
-- 保持网页服务的零第三方运行依赖，同时提供无需浏览器或脚本的 Windows 桌面安装版。
+- 以 Web 版为当前交付形态，保留可供未来桌面宿主复用的 HTTP 服务。
 
 ## 已完成任务
 
@@ -55,11 +55,8 @@
 
 - 已完成本地 Node.js 服务和单页 Web 写作界面。
 - 已完成作品、章节、新建、编辑、保存、删除、导出 Markdown/TXT/HTML/Word/PDF 等基础能力。
-- 已完成一键启动入口 `Open Sumitale.vbs`，优先使用系统 Node.js，兼容旧的内置 Node。
 - 已完成服务健康检查接口 `GET /api`。
-- 已完成 Electron Windows 桌面封装：桌面窗口启动现有本地服务，随机端口避免冲突，关闭窗口时同步关闭服务。
-- 已完成 `%APPDATA%\墨台\` 私有数据存储与首次自动迁移，迁移旧作品库、封面和 AI 配置时不覆盖已有桌面数据。
-- 已完成 Windows 64 位 NSIS 安装包配置，安装向导支持选择安装目录；首版为未签名安装包。
+- [后续桌面接入说明](FOUNDATION.md#future-desktop-integration)记录服务启动、旧稿迁移和宿主生命周期约定。
 - 已完成应用内完整备份与恢复：备份包含作品库与本地封面，不含 API Key；恢复前创建回退快照，恢复失败不覆盖原数据。
 
 ### AI 写作
@@ -231,9 +228,7 @@
 - `docs/ARCHITECTURE.md`：工程架构和扩展约定。
 - `docs/HANDOFF.md`：本文，后续修改前的项目交接总览。
 - `server.js`：HTTP 服务、AI 调用和路由编排。
-- `desktop/main.cjs`：Electron 主进程、窗口安全配置与本地服务生命周期。
-- `desktop/data-runtime.cjs`：桌面数据位置与旧数据迁移。
-- `package.json`：包含 Windows NSIS 安装包构建配置。
+- `package.json`：Web 服务依赖、前端构建和测试命令。
 - `src/domain.js`：领域默认值、归一化、统计和规则。
 - `src/storage.js`：本地 JSON 数据库存储。
 - `public/index.html`：前端结构。

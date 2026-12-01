@@ -1618,10 +1618,6 @@ function getApiRoot(baseUrl) {
     .replace(/\/images\/generations$/, "");
 }
 
-function isDesktopRuntime() {
-  return process.env.NOVEL_STUDIO_DESKTOP === "1" || process.env.MOTAI_DESKTOP === "1";
-}
-
 function isTestAiEnabled() {
   return process.env.NOVEL_STUDIO_TEST_AI === "1" || process.env.MOTAI_TEST_AI === "1";
 }
@@ -3335,21 +3331,6 @@ async function handleAiApi(req, res, parts) {
   return sendError(res, "ROUTE_NOT_FOUND");
 }
 
-async function handleSystemApi(req, res, parts) {
-  if (req.method === "POST" && parts.length === 3 && parts[2] === "shutdown") {
-    if (isDesktopRuntime()) {
-      return sendJson(res, 200, { ok: true, desktop: true });
-    }
-
-    sendJson(res, 200, { ok: true, desktop: false });
-    fsp.unlink(path.join(ROOT, ".motai.pid")).catch(() => {});
-    setTimeout(() => process.exit(0), 250);
-    return;
-  }
-
-  return sendError(res, "ROUTE_NOT_FOUND");
-}
-
 // A new story record with one empty chapter and one conversation.
 function createWorkRecord(body, ownerId) {
   const timestamp = nowIso();
@@ -3432,7 +3413,7 @@ async function handleApi(req, res, url) {
       ok: true,
       name: brand.name.default,
       version: PACKAGE_VERSION,
-      desktop: isDesktopRuntime()
+      desktop: false
     });
   }
 
@@ -3512,10 +3493,6 @@ async function handleApi(req, res, url) {
 
   if (parts[0] === "api" && parts[1] === "ai") {
     return handleAiApi(req, res, parts);
-  }
-
-  if (parts[0] === "api" && parts[1] === "system") {
-    return handleSystemApi(req, res, parts);
   }
 
   if (parts[0] !== "api" || parts[1] !== "works") {

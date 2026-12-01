@@ -1,11 +1,11 @@
-# 墨台工程架构
+# Sumitale 工程架构
 
-本文面向参与墨台开发的协作者。普通使用者只需阅读根目录 `README.md`。
+本文面向参与 Sumitale 开发的协作者。普通使用者可先阅读根目录 `README.md`。
 
 ## 设计原则
 
 - 本地优先：作品正文、设定库和 API Key 默认只保存在用户电脑上。
-- 后端零运行依赖：网页服务使用 Node.js 标准库；Windows 桌面安装包仅在打包和桌面运行时使用 Electron。
+- Web 服务由 Node.js 运行，存储层支持本地 JSON 和 PostgreSQL。
 - 数据兼容：旧作品缺少新字段时在读取阶段补默认值，不要求迁移脚本。
 - 先验证再合并：语法、领域规则、数据读写和主要 HTTP 接口均由 `pnpm run check` 检查；浏览器关键流程由 `pnpm run test:e2e` 检查。
 
@@ -27,16 +27,7 @@ server.js                 路由、静态文件、AI 服务编排
       data/wallpapers/    本机私有自定义工作台壁纸
 ```
 
-## Windows 桌面版
-
-- `desktop/main.cjs`：Electron 主进程。启动随机本机端口的现有 HTTP 服务，并把它加载到安全的桌面窗口中。
-- `desktop/data-runtime.cjs`：桌面私有数据路径、首次旧数据迁移、封面和 AI 配置复制逻辑。
-- `package.json` 的 `build` 配置：Windows 64 位 NSIS 安装包配置，安装向导支持选择安装目录。
-- `resources/motai.ico`：安装包、开始菜单和任务栏图标。
-
-桌面版在 `%APPDATA%\墨台\` 保存 `data/db.json`、`data/covers/`、`data/wallpapers/` 与 `.env.local`。主进程在加载 `server.js` 前设置 `DATA_FILE` 和 `ENV_FILE`，因此网页 API 无需区分桌面或浏览器模式。桌面窗口开启 `contextIsolation`，禁用渲染层 Node 能力，并且只允许加载随机端口上的 `127.0.0.1` 页面。
-
-`server.js` 只负责协调请求，不再重复实现作品规则和数据库写入细节。`createAppServer()` 可以被测试直接创建，也可以在执行 `node server.js` 时监听端口。
+`createAppServer()` 可由测试或未来的桌面宿主调用，直接执行 `node server.js` 则启动 Web 服务。桌面宿主的端口、数据路径和旧稿迁移约定见[后续桌面接入说明](FOUNDATION.md#future-desktop-integration)。
 
 ## 前端结构
 
@@ -101,7 +92,6 @@ server.js                 路由、静态文件、AI 服务编排
 - `test/continuity.test.js`：数据升级、事实与章节记忆、硬冲突阻塞和事实提案原子应用。
 - `test/ai-providers.test.js`：双 Key 隔离、模型发现、请求形状和响应解析。
 - `test/server.test.js`：使用临时数据库启动真实 HTTP 服务，验证主页、作品生命周期、偏好和本地壁纸存储。
-- `test/desktop-data-runtime.test.js`：验证旧数据库、封面和本地 API 配置的桌面迁移，不覆盖已有数据。
 - `test/backup.test.js`：验证备份不包含 API Key、恢复保留回退快照、无效备份不破坏数据。
 - `test/prompt-context.test.js`：验证设定库、当前章节规划与连续性提示会注入 AI 请求。
 - `test/ai-context-api.test.js`：使用临时本地模拟 AI 验证设定库、正文、标题与封面接口的上下文传递。

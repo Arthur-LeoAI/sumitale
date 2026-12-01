@@ -13,12 +13,6 @@ For a continuation or rewrite, Sumitale uses the current manuscript, approved ca
 
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.
 
-## Windows desktop app
-
-Look for a Windows x64 installer on [GitHub Releases](https://github.com/Arthur-LeoAI/sumitale/releases). Install it and open **Sumitale** from the Start menu or desktop shortcut. The installer is unsigned, so Windows may identify the publisher as unknown.
-
-Existing desktop installations keep their manuscripts, covers, preferences, and local AI configuration in `%APPDATA%\墨台\`. The desktop app can also import an older project database on first launch.
-
 ## Run from source
 
 Use Node.js 24 LTS and pnpm 10. Run these commands from the repository root:
@@ -31,7 +25,7 @@ pnpm start
 
 Open [http://127.0.0.1:5177](http://127.0.0.1:5177). The classic workspace is available at `/classic/`.
 
-After building the web frontend, run `pnpm run desktop` to open the Electron app or `pnpm run make:win` to build a Windows x64 installer.
+If you used a previous Windows desktop release, export a backup from its settings and restore it from the web app's backup screen. Create a backup of any current web library first because restoration replaces that library.
 
 ### Configure AI
 
@@ -58,11 +52,10 @@ The browser tests use isolated data and test AI responses. The suite uses Micros
 | --- | --- |
 | `web/` | React and Vite writing workspace |
 | `public/` | Classic workspace and static assets |
-| `desktop/` | Electron main process and desktop data migration |
 | `src/` | Story rules, AI providers, and storage backends |
 | `server.js` | HTTP API, AI orchestration, backups, and exports |
 | `test/` and `e2e/` | Node tests and browser workflows |
 | `data/db.example.json` | Example story database |
 | `docs/` | Architecture, plans, and contributor documentation |
 
-See the [architecture notes](docs/ARCHITECTURE.md), [contribution guide](CONTRIBUTING.md), [engineering handoff](docs/HANDOFF.md), and [changelog](CHANGELOG.md).
+See the [architecture notes](docs/ARCHITECTURE.md), [future desktop integration notes](docs/FOUNDATION.md#future-desktop-integration), [contribution guide](CONTRIBUTING.md), [engineering handoff](docs/HANDOFF.md), and [changelog](CHANGELOG.md).

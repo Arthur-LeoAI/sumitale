@@ -4,8 +4,7 @@
   "private": true,
   "description": "Sumitale is a local-first, AI-assisted novel writing studio.",
   "author": "Sumitale Studio",
-  "main": "desktop/main.cjs",
-  "productName": "Sumitale",
+  "main": "server.js",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
@@ -16,9 +15,6 @@
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck:web": "tsc -p web/tsconfig.json",
-    "desktop": "electron .",
-    "package:win": "electron-builder --win dir --x64",
-    "make:win": "electron-builder --win nsis --x64 --publish never",
     "check:syntax": "node scripts/check-syntax.cjs",
     "check:data": "node -e \"JSON.parse(require('fs').readFileSync('data/db.example.json','utf8')); console.log('Example database JSON is valid.')\"",
     "check:i18n": "node scripts/check-i18n.cjs",
@@ -43,8 +39,6 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^43.2.0",
-    "electron-builder": "^26.0.12",
     "i18next": "^27.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -52,51 +46,6 @@
     "react-router-dom": "^7.18.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.7"
-  },
-  "build": {
-    "appId": "com.motai.novelstudio",
-    "productName": "Sumitale",
-    "copyright": "Copyright © 2026 Sumitale Studio",
-    "directories": {
-      "output": "out/electron-builder",
-      "buildResources": "resources"
-    },
-    "files": [
-      "server.js",
-      "src/**",
-      "shared/**",
-      "public/**",
-      "web/dist/**",
-      "desktop/**",
-      "resources/motai.ico",
-      "package.json",
-      "!data/db.json",
-      "!data/covers/**",
-      "!.env.local",
-      "!tools/**",
-      "!out/**"
-    ],
-    "asar": true,
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "resources/motai.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Sumitale",
-      "installerIcon": "resources/motai.ico",
-      "uninstallerIcon": "resources/motai.ico"
-    }
   },
   "dependencies": {
     "pg": "^8.23.1",

@@ -91,6 +91,7 @@ npm run check
 如果检查通过，就可以启动：
 
 ```powershell
+npm run build:web
 npm start
 ```
 
@@ -99,8 +100,6 @@ npm start
 ```text
 http://127.0.0.1:5177
 ```
-
-也可以双击工程目录里的 `Open Sumitale.vbs` 一键启动。
 
 ## 四、配置 AI
 
@@ -385,10 +384,10 @@ PR 描述建议格式：
 
 1. 确认服务已启动。
 2. 打开 `http://127.0.0.1:5177`。
-3. 再双击一次 `Open Sumitale.vbs`。
-4. 仍失败时，在工程目录运行：
+3. 仍失败时，在工程目录重新构建并启动：
 
 ```powershell
+npm run build:web
 npm start
 ```
 

@@ -16,6 +16,7 @@ Copy-Item .env.example .env.local
 
 ```powershell
 npm run check
+npm run build:web
 npm start
 ```
 

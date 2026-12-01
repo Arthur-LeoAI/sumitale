@@ -1,5 +1,7 @@
+const { mkdirSync } = require("node:fs");
 const path = require("path");
 const { app, BrowserWindow, dialog, shell } = require("electron");
+const { name: { default: productName } } = require("../shared/brand.json");
 const {
   getDesktopDataPaths,
   pathExists,
@@ -9,13 +11,17 @@ const {
   hasMigrationState
 } = require("./data-runtime.cjs");
 
+// The desktop profile predates the Sumitale product name.
+const userDataPath = path.join(app.getPath("appData"), "墨台");
+mkdirSync(userDataPath, { recursive: true });
+app.setPath("userData", userDataPath);
+app.setName(productName);
+app.setAppUserModelId("com.motai.novelstudio");
+
 const singleInstance = app.requestSingleInstanceLock();
 let mainWindow = null;
 let localServer = null;
 let localUrl = "";
-
-app.setName("墨台");
-app.setAppUserModelId("com.motai.novelstudio");
 
 if (!singleInstance) {
   app.quit();
@@ -53,7 +59,7 @@ async function chooseLegacyDatabase(paths) {
   const selection = await dialog.showOpenDialog({
     title: "选择旧版 db.json",
     properties: ["openFile"],
-    filters: [{ name: "墨台数据库", extensions: ["json"] }]
+    filters: [{ name: `${productName} 数据库`, extensions: ["json"] }]
   });
   if (selection.canceled || !selection.filePaths[0]) {
     await saveMigrationState(paths, { skipped: true });
@@ -131,7 +137,7 @@ function stopLocalServer() {
   server.close();
 }
 
-function isLocalMotaiUrl(url) {
+function isLocalAppUrl(url) {
   return url.startsWith(`${localUrl}/`) || url === localUrl;
 }
 
@@ -142,7 +148,7 @@ function createMainWindow() {
     minWidth: 1024,
     minHeight: 700,
     show: false,
-    title: "墨台",
+    title: productName,
     backgroundColor: "#151515",
     icon: path.join(__dirname, "..", "resources", "motai.ico"),
     webPreferences: {
@@ -164,7 +170,7 @@ function createMainWindow() {
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (isLocalMotaiUrl(url)) {
+    if (isLocalAppUrl(url)) {
       return;
     }
     event.preventDefault();
@@ -195,7 +201,7 @@ async function boot() {
 app.whenReady().then(boot).catch(async (error) => {
   await dialog.showMessageBox({
     type: "error",
-    title: "墨台无法启动",
+    title: `${productName} 无法启动`,
     message: "桌面应用启动失败",
     detail: error.message
   });

@@ -407,7 +407,7 @@ function renderConversation() {
   }
   const messages = chat.messages.map((message) => `
     <article class="message ${message.role} ${message.status === "interrupted" ? "interrupted" : ""}" data-testid="chat-message" data-role="${message.role}" data-message-id="${escapeHtml(message.id)}">
-      <div class="message-head"><span class="message-avatar">${message.role === "assistant" ? "墨" : "你"}</span><span>${message.role === "assistant" ? "墨台 AI" : "作者"}</span></div>
+      <div class="message-head"><span class="message-avatar">${message.role === "assistant" ? "墨" : "你"}</span><span>${message.role === "assistant" ? "Sumitale AI" : "作者"}</span></div>
       <div class="message-body" data-testid="chat-message-body">${escapeHtml(message.content)}</div>
       ${message.status === "interrupted" ? `<div class="message-status">生成已中断 <button type="button" data-retry-message="${escapeHtml(message.id)}">重试</button></div>` : ""}
     </article>

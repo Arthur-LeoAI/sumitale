@@ -16,10 +16,10 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 
 ## Brand name
 
-- Defined once in `shared/brand.json`: `name.default` ("Sumitale"), `name["zh-CN"]` ("墨台"). Both are provisional.
+- The application reads the primary product name from `shared/brand.json` as `name.default` ("Sumitale").
 - Internal identifiers use `codename` ("novel-studio"): npm package name, browser storage keys (`novel-studio:*`).
 - The frontend reads it through `web/src/brand.ts`; translations reference it as `$t(brand.name)`.
-- Renamed with "read old, write new" (phase 1, step 5): backup format and file names, `NOVEL_STUDIO_*` environment switches (old `MOTAI_*` names still work). Still old, because they belong to the frozen desktop build or the legacy workspace: desktop data folder, `打开墨台.vbs`, `resources/motai.ico`, `package.json` `productName`/`build`, legacy `localStorage` keys `motai.*`.
+- Sumitale is the public name across locales, desktop releases, and the classic workspace. The desktop data folder, application ID, backup compatibility and storage keys retain their established identifiers so existing installs can open the same data.
 
 ## Languages
 

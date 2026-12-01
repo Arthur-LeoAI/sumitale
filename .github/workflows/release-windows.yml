@@ -69,4 +69,5 @@ jobs:
 
           完整更新说明与安装步骤见 README.md 和 CHANGELOG.md。
           "@
-          gh release create $env:GITHUB_REF_NAME $assets --title "墨台 $env:GITHUB_REF_NAME" --notes $notes
+          $productName = (Get-Content package.json -Raw | ConvertFrom-Json).productName
+          gh release create $env:GITHUB_REF_NAME $assets --title "$productName $env:GITHUB_REF_NAME" --notes $notes

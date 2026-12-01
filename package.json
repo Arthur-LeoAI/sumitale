@@ -2,14 +2,14 @@
   "name": "novel-studio",
   "version": "1.1.0",
   "private": true,
-  "description": "Local-first AI novel writing studio. Product name is configured in shared/brand.json.",
-  "author": "墨台工作室",
+  "description": "Sumitale is a local-first, AI-assisted novel writing studio.",
+  "author": "Sumitale Studio",
   "main": "desktop/main.cjs",
-  "productName": "墨台",
+  "productName": "Sumitale",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "https://github.com/makemoremoney687/novel-studio.git"
+    "url": "https://github.com/Arthur-LeoAI/sumitale.git"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local server.js",
@@ -55,8 +55,8 @@
   },
   "build": {
     "appId": "com.motai.novelstudio",
-    "productName": "墨台",
-    "copyright": "Copyright © 2026 墨台工作室",
+    "productName": "Sumitale",
+    "copyright": "Copyright © 2026 Sumitale Studio",
     "directories": {
       "output": "out/electron-builder",
       "buildResources": "resources"
@@ -66,6 +66,7 @@
       "src/**",
       "shared/**",
       "public/**",
+      "web/dist/**",
       "desktop/**",
       "resources/motai.ico",
       "package.json",
@@ -92,7 +93,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "墨台",
+      "shortcutName": "Sumitale",
       "installerIcon": "resources/motai.ico",
       "uninstallerIcon": "resources/motai.ico"
     }

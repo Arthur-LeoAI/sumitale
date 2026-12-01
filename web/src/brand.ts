@@ -1,7 +1,6 @@
 import brand from "../../shared/brand.json";
 
-// The only place the frontend learns the product name. Both names are
-// provisional; change them in shared/brand.json.
+// The frontend reads its product name from shared/brand.json.
 export const CODENAME: string = brand.codename;
 
 const names: Record<string, string> = brand.name;

@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: sumitale-preview
+    runtime: node
+    plan: free
+    region: virginia
+    autoDeployTrigger: "off"
+    buildCommand: npx --yes pnpm@10 install --frozen-lockfile --ignore-scripts --prod=false && npm run build:web
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+      - key: NOVEL_STUDIO_STORAGE
+        value: postgres
+      - key: DATABASE_SSL
+        value: verify
+      - key: DATABASE_CA_FILE
+        value: config/supabase-prod-ca-2021.crt
+      - key: DATABASE_URL
+        sync: false
+      - key: AI_PROVIDER
+        value: deepseek
+      - key: DEEPSEEK_MODEL
+        value: deepseek-flash
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: PREVIEW_PASSWORD
+        generateValue: true

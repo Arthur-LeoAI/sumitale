@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
+const { createHash, timingSafeEqual } = require("node:crypto");
 const {
   clampNumber,
   countCharacters,
@@ -5071,9 +5072,44 @@ async function serveLocale(res, url) {
 }
 
 function createAppServer() {
+  const previewPassword = process.env.PREVIEW_PASSWORD;
+  const previewOrigin = process.env.RENDER_EXTERNAL_URL;
+  if (process.env.RENDER === "true" && !previewPassword?.trim()) {
+    throw new Error("PREVIEW_PASSWORD is required for the Render preview");
+  }
+  if (process.env.RENDER === "true" && STORAGE_BACKEND !== "postgres") {
+    throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for the Render preview");
+  }
+  const digest = (value) => createHash("sha256").update(value).digest();
+  const previewCredential = previewPassword && digest(`sumitale:${previewPassword}`);
+
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+
+      if (req.method === "GET" && url.pathname === "/healthz") {
+        try {
+          await fsp.access(path.join(WEB_DIST_DIR, "index.html"), fs.constants.R_OK);
+          if (STORAGE_BACKEND === "postgres") await dataStore.checkConnection();
+          return sendJson(res, 200, { status: "ok" });
+        } catch {
+          return sendJson(res, 503, { status: "unavailable" });
+        }
+      }
+
+      if (previewCredential) {
+        const authorization = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || "");
+        const supplied = authorization && digest(Buffer.from(authorization[1], "base64"));
+        if (!supplied || !timingSafeEqual(previewCredential, supplied)) {
+          res.writeHead(401, { "WWW-Authenticate": 'Basic realm="Sumitale Preview", charset="UTF-8"', "Cache-Control": "no-store" });
+          return res.end("Authentication required");
+        }
+        if (!["GET", "HEAD"].includes(req.method) && (req.headers["sec-fetch-site"] === "cross-site"
+          || (req.headers.origin && req.headers.origin !== (previewOrigin || url.origin)))) {
+          res.writeHead(403, { "Cache-Control": "no-store" });
+          return res.end("Forbidden");
+        }
+      }
 
       if (url.pathname.startsWith("/api")) {
         req.user = authenticate(req);
@@ -5141,8 +5177,9 @@ function createAppServer() {
 
 if (require.main === module) {
   const server = createAppServer();
-  server.listen(PORT, "127.0.0.1", () => {
-    console.log(`${brand.name.default} is running: http://127.0.0.1:${PORT} (new frontend: /app/, storage: ${STORAGE_BACKEND})`);
+  const host = process.env.RENDER === "true" ? "0.0.0.0" : "127.0.0.1";
+  server.listen(PORT, host, () => {
+    console.log(`${brand.name.default} is running: http://${host}:${PORT} (new frontend: /app/, storage: ${STORAGE_BACKEND})`);
   });
 }
 

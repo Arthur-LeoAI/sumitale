@@ -11,6 +11,7 @@ const choiceValue = (provider: string, id: string) => `${provider}::${id}`;
 
 function AiSection() {
   const { t } = useTranslation();
+  const { accountKind } = usePreferences();
   const [config, setConfig] = useState<AiConfig | null>(null);
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [status, setStatus] = useState<{ state: "idle" | "checking" | "ok" | "failed"; text: string }>({ state: "idle", text: "" });
@@ -72,7 +73,7 @@ function AiSection() {
             id="ai-model"
             className="field"
             value={choiceValue(config.provider, config.model)}
-            disabled={busy || models.length === 0}
+            disabled={accountKind === "account" || busy || models.length === 0}
             onChange={(event) => void choose(event)}
             data-testid="settings-model"
           >
@@ -212,6 +213,7 @@ function BackupSection() {
 
 export default function Settings() {
   const { t } = useTranslation();
+  const { accountKind } = usePreferences();
   useDocumentTitle(t("settings.title"));
   return (
     <div className="shell" data-testid="settings">
@@ -225,6 +227,7 @@ export default function Settings() {
           <Link to="/" className="back-link" data-testid="back-home">{t("app.backHome")}</Link>
           <h1 className="display page-title">{t("settings.title")}</h1>
         </div>
+        {accountKind?.startsWith("account") && <div><a className="btn" href="/account/">{t("settings.account")}</a></div>}
         <p className="muted assist-hint">{t("settings.general")} {t("language.storyLanguageNote")}</p>
         <AiSection />
         <UsageSection />

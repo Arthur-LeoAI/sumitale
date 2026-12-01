@@ -14,6 +14,7 @@ interface PreferencesValue {
   markWelcomed: () => void;
   /** A translated message when preferences could not be loaded or saved. */
   notice: string;
+  accountKind: string | null;
 }
 
 const PreferencesContext = createContext<PreferencesValue | null>(null);
@@ -22,6 +23,7 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
   const { t, i18n } = useTranslation();
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [notice, setNotice] = useState("");
+  const [accountKind, setAccountKind] = useState<string | null>(null);
   const [welcomedAt, setWelcomedAt] = useState<string | null | undefined>(undefined);
   const locale: UiLocale = isUiLocale(i18n.resolvedLanguage) ? i18n.resolvedLanguage : "en";
   // What the writer has already chosen on this page: a slower answer from the
@@ -39,8 +41,9 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
   useEffect(() => {
     let active = true;
     api.session()
-      .then(({ preferences }) => {
+      .then(({ preferences, user }) => {
         if (!active) return;
+        setAccountKind(user?.kind ?? null);
         setWelcomedAt(preferences.welcomedAt ?? null);
         if (!preferences.updatedAt) return;
         if (!chosen.current.locale && isUiLocale(preferences.uiLocale) && preferences.uiLocale !== i18n.resolvedLanguage) {
@@ -65,6 +68,7 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
     locale,
     theme,
     notice,
+    accountKind,
     welcomedAt,
     markWelcomed: () => {
       setWelcomedAt(new Date().toISOString());
@@ -82,7 +86,7 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
       setTheme(next);
       save({ theme: next });
     }
-  }), [locale, theme, notice, welcomedAt, i18n, save]);
+  }), [locale, theme, notice, accountKind, welcomedAt, i18n, save]);
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

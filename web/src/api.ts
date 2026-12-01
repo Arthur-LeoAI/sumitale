@@ -28,6 +28,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = body?.error ?? {};
+    if (response.status === 401 && error.code === "AUTH_REQUIRED") window.location.assign("/account/");
     throw new ApiError(response.status, error.code ?? "INTERNAL_ERROR", error.message ?? `HTTP ${response.status}`, error.params ?? {});
   }
   return body as T;

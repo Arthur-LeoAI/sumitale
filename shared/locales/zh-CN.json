@@ -424,6 +424,7 @@
     }
   },
   "settings": {
+    "account": "我的账号",
     "title": "设置",
     "general": "语言和主题在每个页面的顶部。",
     "ai": {

@@ -3,6 +3,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
 const { createHash, timingSafeEqual } = require("node:crypto");
+const { AsyncLocalStorage } = require("node:async_hooks");
 const {
   clampNumber,
   countCharacters,
@@ -26,6 +27,8 @@ const {
 } = require("./src/domain");
 const { createJsonStore } = require("./src/storage");
 const { createPostgresStore, poolFromEnvironment } = require("./src/postgres-store");
+const { createAccountStore } = require("./src/account-store");
+const { createHostedAuth } = require("./src/hosted-auth");
 const { createTaskService, taskContext } = require("./src/tasks");
 const { createBetaApi } = require("./src/beta-api");
 const { normalizeTemporalFact, selectTemporalFacts, invalidateDependencies, classifyConflict, adjudicateConflict } = require("./src/temporal");
@@ -74,7 +77,7 @@ const {
   selectChatContext
 } = require("./src/studio");
 const { appError, toErrorResponse } = require("./src/errors");
-const { assertOwner, authenticate } = require("./src/auth");
+const { assertOwner, authenticate, LOCAL_USER } = require("./src/auth");
 const { createPreferenceRepository } = require("./src/preferences");
 const { continuityFacts, describeCanon, WORLD_FACT_ID } = require("./src/canon-model");
 const { createCanonRepository } = require("./src/canon-store");
@@ -101,10 +104,7 @@ const LOCALES_DIR = path.join(ROOT, "shared", "locales");
 const DATA_FILE = process.env.DATA_FILE
   ? path.resolve(process.env.DATA_FILE)
   : path.join(ROOT, "data", "db.json");
-const DATA_DIR = path.dirname(DATA_FILE);
-const COVER_DIR = path.join(DATA_DIR, "covers");
-const WALLPAPER_DIR = path.join(DATA_DIR, "wallpapers");
-const UI_PREFERENCES_FILE = path.join(DATA_DIR, "ui-preferences.json");
+const DEFAULT_DATA_DIR = path.dirname(DATA_FILE);
 const COVER_URL_PREFIX = "/data/covers";
 const WALLPAPER_URL_PREFIX = "/data/wallpapers";
 const COVER_HISTORY_LIMIT = 16;
@@ -127,20 +127,47 @@ const AUTOMATIC_BACKUP_RETENTION = 7;
 // uses the database at DATABASE_URL (see docs/FOUNDATION.md); anything else
 // keeps the JSON file. It is an explicit switch so that a connection string in
 // the environment never changes the storage by itself. Chapter history and
-// image files stay in DATA_DIR either way.
+// image files stay in the active workspace directory either way.
 const STORAGE_BACKEND = process.env.NOVEL_STUDIO_STORAGE === "postgres" ? "postgres" : "json";
-const dataStore = STORAGE_BACKEND === "postgres"
-  ? createPostgresStore({ createPool: () => poolFromEnvironment(process.env) })
-  : createJsonStore(DATA_FILE);
-const preferenceRepository = createPreferenceRepository(dataStore);
-const userStyles = userStyleDrafts.createUserStyleRepository(dataStore, { now: nowIso, makeId: createId });
-const workspaceService = createWorkspaceService(dataStore, DATA_DIR);
-const taskService = createTaskService(dataStore, async input => input.kind === "review" ? reviewChapterTask(input) : input.kind === "extract" ? extractManuscriptTask(input) : createConstrainedGeneration(input));
-const betaApi = createBetaApi({ store: dataStore, service: workspaceService, tasks: taskService, readDb, readWork: async (workId) => findWork(await readWorkDb(workId), workId), ensureMigrated, readBody, sendJson, analyze: analyzeGeneratedText, canAccept: canAcceptGeneration, hash: hashChapterContent, normalizeMemory: normalizeChapterMemory, selectContext: selectContinuityContext });
-const canonApi = createCanonApi({ repository: createCanonRepository(dataStore), readDb: ensureMigrated, readBody, sendJson });
-let migrationTask;
+let postgresPool;
+const getPostgresPool = () => postgresPool ||= poolFromEnvironment(process.env);
+const defaultStore = STORAGE_BACKEND === "postgres" ? createPostgresStore({ createPool: getPostgresPool }) : createJsonStore(DATA_FILE);
+const accountStore = createAccountStore(async () => {
+  await defaultStore.ready();
+  return getPostgresPool();
+});
+const workspaceContext = new AsyncLocalStorage();
+const accountRuntimes = new Map();
+
+function createRuntime(store, directory) {
+  const workspace = createWorkspaceService(store, directory);
+  const tasks = createTaskService(store, async input => input.kind === "review" ? reviewChapterTask(input) : input.kind === "extract" ? extractManuscriptTask(input) : createConstrainedGeneration(input));
+  return {
+    store, directory, workspace, tasks,
+    covers: path.join(directory, "covers"),
+    wallpapers: path.join(directory, "wallpapers"),
+    uiPreferences: path.join(directory, "ui-preferences.json"),
+    preferences: createPreferenceRepository(store),
+    styles: userStyleDrafts.createUserStyleRepository(store, { now: nowIso, makeId: createId }),
+    betaApi: createBetaApi({ store, service: workspace, tasks, readDb, readWork: async (workId) => findWork(await readWorkDb(workId), workId), ensureMigrated, readBody, sendJson, analyze: analyzeGeneratedText, canAccept: canAcceptGeneration, hash: hashChapterContent, normalizeMemory: normalizeChapterMemory, selectContext: selectContinuityContext }),
+    canonApi: createCanonApi({ repository: createCanonRepository(store), readDb: ensureMigrated, readBody, sendJson }),
+    migrationTask: null,
+    automaticBackupTask: null
+  };
+}
+
+const defaultRuntime = createRuntime(defaultStore, DEFAULT_DATA_DIR);
+const runtime = () => workspaceContext.getStore() || defaultRuntime;
+
+function runtimeFor(account) {
+  if (account.admin) return defaultRuntime;
+  if (!accountRuntimes.has(account.id)) {
+    accountRuntimes.set(account.id, createRuntime(accountStore.workspace(account.id), path.join(DEFAULT_DATA_DIR, "accounts", account.id)));
+  }
+  return accountRuntimes.get(account.id);
+}
+
 const databaseBaselines = new WeakMap();
-let automaticBackupTask = null;
 const providerRuntimeStatus = new Map();
 const PORT = Number(process.env.PORT || 5177);
 const ENV_FILE = process.env.ENV_FILE
@@ -217,19 +244,23 @@ const MIME_TYPES = {
 
 // Upgrades stored data once per run, keeping a copy of the old file first.
 async function ensureMigrated() {
-  if (!migrationTask) migrationTask = (async () => {
-    const existing = await dataStore.read();
+  const active = runtime();
+  active.migrationTask ||= (async () => {
+    const existing = await active.store.read();
     if (existing.schemaVersion < DATABASE_SCHEMA_VERSION && existing.works.length) {
-      const dir = path.join(DATA_DIR, "backups"); await fsp.mkdir(dir, { recursive: true });
+      const dir = path.join(active.directory, "backups"); await fsp.mkdir(dir, { recursive: true });
       await fsp.writeFile(path.join(dir, `schema-${existing.schemaVersion}-before-${Date.now()}.json`), JSON.stringify(existing), { flag: "wx" });
     }
-    await dataStore.transact(async stored => {
+    await active.store.transact(async stored => {
       const upgraded = upgradeDatabase(stored);
       const covers = await migrateCoverStorage(upgraded.db);
       Object.assign(stored, covers.db);
     });
-  })();
-  await migrationTask;
+  })().catch((error) => {
+    active.migrationTask = null;
+    throw error;
+  });
+  await active.migrationTask;
 }
 
 // A unit of stories read for one request: writeDb saves the ones that changed,
@@ -247,8 +278,8 @@ async function storyUnit(works) {
       // A story saved in an older or incomplete shape is completed in storage
       // first, inside a transaction, so that reading it never leaves a request
       // holding changes that a parallel request would collide with.
-      await dataStore.transactWork(work.id, async (current) => { Object.assign(current, await complete(current)); });
-      const stored = await dataStore.getWork(work.id);
+      await runtime().store.transactWork(work.id, async (current) => { Object.assign(current, await complete(current)); });
+      const stored = await runtime().store.getWork(work.id);
       next = stored ? await complete(stored) : null;
     }
     if (next) completed.push(next);
@@ -261,19 +292,19 @@ async function storyUnit(works) {
 // One story (or none, when it does not exist or a new one is being created).
 async function readWorkDb(workId) {
   await ensureMigrated();
-  const work = workId ? await dataStore.getWork(workId) : null;
+  const work = workId ? await runtime().store.getWork(workId) : null;
   return storyUnit(work ? [work] : []);
 }
 
 // The stories of one user.
 async function readOwnerDb(ownerId) {
   await ensureMigrated();
-  return storyUnit(await dataStore.listWorks(ownerId));
+  return storyUnit(await runtime().store.listWorks(ownerId));
 }
 
 // One story changed inside a storage transaction.
 function transactStoredWork(workId, mutator) {
-  return dataStore.transactWork(workId, (stored) => {
+  return runtime().store.transactWork(workId, (stored) => {
     Object.assign(stored, upgradeDatabase({ schemaVersion: DATABASE_SCHEMA_VERSION, works: [stored] }).db.works[0]);
     return mutator(stored);
   });
@@ -282,12 +313,12 @@ function transactStoredWork(workId, mutator) {
 // The whole database. Only for backup and restore, which act on everything.
 async function readDb() {
   await ensureMigrated();
-  const raw = await dataStore.read();
+  const raw = await runtime().store.read();
   const upgraded = upgradeDatabase(raw);
   const covers = await migrateCoverStorage(upgraded.db);
   if (upgraded.changed || covers.changed) {
-    await dataStore.write(covers.db);
-    const fresh = await dataStore.read(); databaseBaselines.set(fresh, structuredClone(fresh)); return fresh;
+    await runtime().store.write(covers.db);
+    const fresh = await runtime().store.read(); databaseBaselines.set(fresh, structuredClone(fresh)); return fresh;
   }
   databaseBaselines.set(covers.db, structuredClone(covers.db));
   return covers.db;
@@ -302,14 +333,14 @@ async function writeDb(db, { automaticBackup = true } = {}) {
     const readVersion = id => baseline.works.find(x => x.id === id)?.rowVersion ?? null;
     const changes = migrated.works.filter(w => JSON.stringify(w) !== JSON.stringify(baseline.works.find(x => x.id === w.id)));
     const removed = baseline.works.filter(w => !migrated.works.some(x => x.id === w.id));
-    const stored = await dataStore.saveWorks({
+    const stored = await runtime().store.saveWorks({
       upserts: changes.map(work => ({ work, expectedVersion: readVersion(work.id) })),
       removals: removed.map(work => ({ id: work.id, expectedVersion: readVersion(work.id) }))
     });
     // What storage holds now for this unit: saved stories as saved, the rest as read.
     saved = { works: migrated.works.map(w => stored.find(x => x.id === w.id) || baseline.works.find(x => x.id === w.id)).filter(Boolean) };
   } else {
-    saved = await dataStore.write(migrated);
+    saved = await runtime().store.write(migrated);
     db.storeRevision = saved.storeRevision;
   }
   for (const work of db.works) {
@@ -371,7 +402,7 @@ function normalizeUiPreferences(value) {
 
 async function readUiPreferences() {
   try {
-    const raw = await fsp.readFile(UI_PREFERENCES_FILE, "utf8");
+    const raw = await fsp.readFile(runtime().uiPreferences, "utf8");
     return {
       exists: true,
       preferences: normalizeUiPreferences(JSON.parse(raw))
@@ -386,12 +417,12 @@ async function readUiPreferences() {
 
 async function writeUiPreferences(value) {
   const preferences = normalizeUiPreferences(value);
-  await fsp.mkdir(DATA_DIR, { recursive: true });
-  const temporaryFile = `${UI_PREFERENCES_FILE}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.mkdir(runtime().directory, { recursive: true });
+  const temporaryFile = `${runtime().uiPreferences}.${process.pid}.${Date.now()}.tmp`;
 
   try {
     await fsp.writeFile(temporaryFile, `${JSON.stringify(preferences, null, 2)}\n`, "utf8");
-    await fsp.rename(temporaryFile, UI_PREFERENCES_FILE);
+    await fsp.rename(temporaryFile, runtime().uiPreferences);
   } finally {
     await fsp.unlink(temporaryFile).catch(() => {});
   }
@@ -1196,7 +1227,7 @@ async function buildBackupPayload() {
   const history = {};
   for (const work of db.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
     for (const revision of chapter.revisions || []) {
-      history[revision.id] = { workId: work.id, chapter: await workspaceService.readSnapshot(work, chapter, revision.id) };
+      history[revision.id] = { workId: work.id, chapter: await runtime().workspace.readSnapshot(work, chapter, revision.id) };
     }
   }
   const covers = {};
@@ -1219,7 +1250,7 @@ async function buildBackupPayload() {
         continue;
       }
 
-      const filePath = path.join(COVER_DIR, fileName);
+      const filePath = path.join(runtime().covers, fileName);
       let buffer;
       try {
         buffer = await fsp.readFile(filePath);
@@ -1307,7 +1338,7 @@ function normalizeBackupPayload(value) {
 
 async function createSafetyBackup(reason) {
   const payload = await buildBackupPayload();
-  const backupDir = path.join(DATA_DIR, "backups");
+  const backupDir = path.join(runtime().directory, "backups");
   await fsp.mkdir(backupDir, { recursive: true });
   const filePath = path.join(backupDir, `${brand.codename}-${SAFETY_BACKUP_REASONS[reason] || "manual"}-${backupTimestamp()}.backup.json`);
   await fsp.writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -1315,7 +1346,7 @@ async function createSafetyBackup(reason) {
 }
 
 async function listAutomaticBackups() {
-  const backupDir = path.join(DATA_DIR, "backups");
+  const backupDir = path.join(runtime().directory, "backups");
   let entries = [];
   try {
     entries = await fsp.readdir(backupDir, { withFileTypes: true });
@@ -1349,11 +1380,11 @@ async function getAutomaticBackupStatus() {
 }
 
 function scheduleAutomaticBackup() {
-  if (automaticBackupTask) {
+  if (runtime().automaticBackupTask) {
     return;
   }
 
-  automaticBackupTask = (async () => {
+  runtime().automaticBackupTask = (async () => {
     const backups = await listAutomaticBackups();
     const latest = backups[0];
     if (latest && Date.now() - latest.modifiedAt < AUTOMATIC_BACKUP_INTERVAL_MS) {
@@ -1366,11 +1397,11 @@ function scheduleAutomaticBackup() {
   })().catch((error) => {
     console.warn(`自动备份失败：${error.message}`);
   }).finally(() => {
-    automaticBackupTask = null;
+    runtime().automaticBackupTask = null;
   });
 }
 
-async function restoreBackupPayload(value) {
+async function restoreBackupPayload(value, ownerId) {
   const backup = normalizeBackupPayload(value);
   const history = value.history || {};
   for (const work of backup.database.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
@@ -1381,22 +1412,22 @@ async function restoreBackupPayload(value) {
   }
   const restoreBase = (await readDb()).storeRevision;
   const previousBackup = await createSafetyBackup("恢复前");
-  await fsp.mkdir(workspaceService.historyDir, { recursive: true });
+  await fsp.mkdir(runtime().workspace.historyDir, { recursive: true });
   for (const work of backup.database.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
     for (const revision of chapter.revisions || []) {
       const original = history[revision.id]; const nextId = createId("revision");
-      await fsp.writeFile(path.join(workspaceService.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
+      await fsp.writeFile(path.join(runtime().workspace.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
       revision.id = nextId;
     }
   }
   for (const task of backup.database.tasks || []) if (!["completed", "failed", "cancelled", "interrupted"].includes(task.status)) task.status = "interrupted";
-  await fsp.mkdir(COVER_DIR, { recursive: true });
+  await fsp.mkdir(runtime().covers, { recursive: true });
   const coverPathMap = new Map();
 
   for (const [fileName, buffer] of Object.entries(backup.covers)) {
     const extension = path.extname(fileName).toLowerCase();
     const restoredName = `restore-${backupTimestamp()}-${createId("cover").slice(-8)}${extension}`;
-    await fsp.writeFile(path.join(COVER_DIR, restoredName), buffer);
+    await fsp.writeFile(path.join(runtime().covers, restoredName), buffer);
     coverPathMap.set(fileName, `${COVER_URL_PREFIX}/${restoredName}`);
   }
 
@@ -1404,6 +1435,7 @@ async function restoreBackupPayload(value) {
     if (!work || typeof work !== "object") {
       continue;
     }
+    if (ownerId) work.ownerId = ownerId;
     const fileName = localCoverFileName(work.cover);
     if (fileName && coverPathMap.has(fileName)) {
       work.cover = coverPathMap.get(fileName);
@@ -1444,9 +1476,9 @@ async function saveCoverBuffer(workId, image) {
     throw error;
   }
 
-  await fsp.mkdir(COVER_DIR, { recursive: true });
+  await fsp.mkdir(runtime().covers, { recursive: true });
   const fileName = createCoverFileName(workId, image.extension);
-  await fsp.writeFile(path.join(COVER_DIR, fileName), image.buffer);
+  await fsp.writeFile(path.join(runtime().covers, fileName), image.buffer);
   return `${COVER_URL_PREFIX}/${fileName}`;
 }
 
@@ -1456,9 +1488,9 @@ async function saveIllustrationBuffer(workId, chapterId, image) {
     throw error;
   }
 
-  await fsp.mkdir(COVER_DIR, { recursive: true });
+  await fsp.mkdir(runtime().covers, { recursive: true });
   const fileName = createIllustrationFileName(workId, chapterId, image.extension);
-  await fsp.writeFile(path.join(COVER_DIR, fileName), image.buffer);
+  await fsp.writeFile(path.join(runtime().covers, fileName), image.buffer);
   return `${COVER_URL_PREFIX}/${fileName}`;
 }
 
@@ -1468,9 +1500,9 @@ async function saveWallpaperBuffer(image) {
     throw error;
   }
 
-  await fsp.mkdir(WALLPAPER_DIR, { recursive: true });
+  await fsp.mkdir(runtime().wallpapers, { recursive: true });
   const fileName = createWallpaperFileName(image.extension);
-  await fsp.writeFile(path.join(WALLPAPER_DIR, fileName), image.buffer);
+  await fsp.writeFile(path.join(runtime().wallpapers, fileName), image.buffer);
   return `${WALLPAPER_URL_PREFIX}/${fileName}`;
 }
 
@@ -1659,14 +1691,14 @@ async function fetchAiJson(url, apiKey, requestBody, signal) {
   if (ctx?.signal) signal = signal ? AbortSignal.any([signal, ctx.signal]) : ctx.signal;
   const usageId = createId("usage"), started = Date.now();
   const reserved = JSON.stringify(requestBody).length + Number(requestBody.max_tokens || requestBody.max_output_tokens || 0);
-  const dailyTokenLimit = (await dataStore.readDocument("settings", "dailyTokenLimit")) ?? 200000;
-  await dataStore.transactRecords("usage", usage => {
+  const dailyTokenLimit = (await runtime().store.readDocument("settings", "dailyTokenLimit")) ?? 200000;
+  await runtime().store.transactRecords("usage", usage => {
     const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
     const used = usage.filter(u => u.day === day).reduce((n, u) => n + (u.totalTokens ?? u.reserved), 0);
     if (used + reserved > dailyTokenLimit) fail("AI_DAILY_LIMIT_REACHED");
     usage.push({ id: usageId, day, taskId: ctx?.taskId || "", workId: ctx?.workId || "", stage: ctx?.stage || "other", model: requestBody.model, reserved, status: "pending", createdAt: nowIso() });
   });
-  const finishUsage = async values => dataStore.transactRecords("usage", usage => { const u = usage.find(u => u.id === usageId); Object.assign(u, values, { durationMs: Date.now() - started }); });
+  const finishUsage = async values => runtime().store.transactRecords("usage", usage => { const u = usage.find(u => u.id === usageId); Object.assign(u, values, { durationMs: Date.now() - started }); });
   let response;
   try {
     response = await fetch(url, {
@@ -2482,7 +2514,7 @@ async function reviewChapterTask(input) {
   context.canonFacts = selectTemporalFacts(continuityFacts(work), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
   const analysis = await analyzeGeneratedText(work, { ...chapter, content: "" }, chapter.content, context);
   task?.signal.throwIfAborted();
-  return workspaceService.mutate(work.id, chapter.id, input.baseRevision, (w, c) => {
+  return runtime().workspace.mutate(work.id, chapter.id, input.baseRevision, (w, c) => {
     task?.signal.throwIfAborted(); ensureVersion(w.canonRevision, work.canonRevision);
     const proposal = normalizeCanonProposal({ id: createId("canon_proposal"), chapterId: c.id, generationRecordId: "", status: "pending", sourceRevision: c.revision, changes: analysis.facts.map(f => ({ operation: "add", fact: { ...f, sourceRevision: c.revision } })), chapterMemory: analysis.chapterMemory, createdAt: nowIso() });
     c.chapterMemory = normalizeChapterMemory({ ...analysis.chapterMemory, status: "confirmed", sourceContentHash: hashChapterContent(c) });
@@ -2969,7 +3001,7 @@ async function handleCanonDraftApi(req, res, parts, db, work) {
     assertOwner(req.user, work);
     const body = await readBody(req, 16 * 1024);
     if (!(work.chapters || []).some((chapter) => countCharacters(chapter.content) > 0)) throw appError("MANUSCRIPT_EMPTY");
-    const task = await taskService.create({ kind: "extract", workId: work.id, requestId: normalizeText(body.requestId) || createId("request") });
+    const task = await runtime().tasks.create({ kind: "extract", workId: work.id, requestId: normalizeText(body.requestId) || createId("request") });
     sendJson(res, 202, { task });
     return true;
   }
@@ -3051,7 +3083,7 @@ async function handleTimelineApi(req, res, parts, db, work) {
 /** The writer's own style cards (phase 5 step 2), kept per user. */
 async function readUserStyles(userId) {
   if (!userId) return [];
-  const stored = await dataStore.readDocument("userStyles", userId);
+  const stored = await runtime().store.readDocument("userStyles", userId);
   return (Array.isArray(stored?.styles) ? stored.styles : []).map((style) => writingStyles.normalizeStyle(style, { source: style.source === "imported" ? "imported" : "user" }));
 }
 
@@ -3297,6 +3329,7 @@ async function handleAiApi(req, res, parts) {
   }
 
   if (req.method === "POST" && parts.length === 3 && parts[2] === "config") {
+    if (req.user.kind === "account") return sendError(res, "NOT_FOUND");
     const body = await readBody(req);
     const config = await saveAiConfig(body);
     return sendJson(res, 200, { config });
@@ -3315,8 +3348,8 @@ async function handleAiApi(req, res, parts) {
     let result;
     if (continuityModes.has(mode)) {
       await ensureMigrated();
-      const task = await taskService.create({ ...body, requestId: body.requestId || createId("request") });
-      result = await taskService.wait(task.id);
+      const task = await runtime().tasks.create({ ...body, requestId: body.requestId || createId("request") });
+      result = await runtime().tasks.wait(task.id);
     } else {
       const requestedWorkId = normalizeText(body.workId || body.work?.id);
       const db = await readWorkDb(requestedWorkId);
@@ -3405,8 +3438,8 @@ function createSampleWork(language, ownerId) {
 async function handleApi(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (await handleAccountApi(req, res, parts, url)) return;
-  if (await canonApi(req, res, url)) return;
-  if (await betaApi(req, res, url)) return;
+  if (await runtime().canonApi(req, res, url)) return;
+  if (await runtime().betaApi(req, res, url)) return;
 
   if (parts.length === 1 && parts[0] === "api") {
     return sendJson(res, 200, {
@@ -3484,7 +3517,7 @@ async function handleApi(req, res, url) {
 
     if (req.method === "POST" && parts.length === 3 && parts[2] === "restore") {
       const body = await readBody(req, BACKUP_MAX_BYTES, "BACKUP_TOO_LARGE");
-      const result = await restoreBackupPayload(body);
+      const result = await restoreBackupPayload(body, req.user.kind === "local-dev" ? undefined : req.user.id);
       return sendJson(res, 200, { ok: true, ...result });
     }
 
@@ -3697,7 +3730,7 @@ async function handleApi(req, res, url) {
     if (!currentCoverName) {
       return sendError(res, "COVER_NOT_RELAYOUTABLE");
     }
-    const sourceBuffer = await fsp.readFile(path.join(COVER_DIR, currentCoverName));
+    const sourceBuffer = await fsp.readFile(path.join(runtime().covers, currentCoverName));
     const sourceExtension = path.extname(currentCoverName).toLowerCase();
     const sourceMime = imageMimeForExtension(sourceExtension);
     let imageValue = `data:${sourceMime};base64,${sourceBuffer.toString("base64")}`;
@@ -3932,19 +3965,19 @@ async function serveStatic(req, res, url) {
       allowDirectoryIndex = false;
     } else if (url.pathname.startsWith(`${COVER_URL_PREFIX}/`)) {
       const relativePath = decodeURIComponent(url.pathname.slice(COVER_URL_PREFIX.length + 1));
-      resolved = path.resolve(COVER_DIR, relativePath);
+      resolved = path.resolve(runtime().covers, relativePath);
       allowDirectoryIndex = false;
 
-      if (!isPathInside(COVER_DIR, resolved)) {
+      if (!isPathInside(runtime().covers, resolved)) {
         res.writeHead(403);
         return res.end("Forbidden");
       }
     } else if (url.pathname.startsWith(`${WALLPAPER_URL_PREFIX}/`)) {
       const relativePath = decodeURIComponent(url.pathname.slice(WALLPAPER_URL_PREFIX.length + 1));
-      resolved = path.resolve(WALLPAPER_DIR, relativePath);
+      resolved = path.resolve(runtime().wallpapers, relativePath);
       allowDirectoryIndex = false;
 
-      if (!isPathInside(WALLPAPER_DIR, resolved)) {
+      if (!isPathInside(runtime().wallpapers, resolved)) {
         res.writeHead(403);
         return res.end("Forbidden");
       }
@@ -4929,7 +4962,7 @@ async function handleAccountApi(req, res, parts, url) {
   if (parts[1] === "session" && parts.length === 2) {
     if (req.method !== "GET") return sendError(res, "METHOD_NOT_ALLOWED"), true;
     await ensureMigrated();
-    const preferences = await preferenceRepository.get(user.id);
+    const preferences = await runtime().preferences.get(user.id);
     sendJson(res, 200, {
       user: { id: user.id, kind: user.kind, displayName: user.displayName },
       brand: { codename: brand.codename },
@@ -4943,11 +4976,11 @@ async function handleAccountApi(req, res, parts, url) {
   if (parts[1] === "me" && parts[2] === "styles") {
     await ensureMigrated();
     if (parts.length === 3 && req.method === "GET") {
-      sendJson(res, 200, { styles: await userStyles.list(user.id) });
+      sendJson(res, 200, { styles: await runtime().styles.list(user.id) });
       return true;
     }
     if (parts.length === 3 && req.method === "POST") {
-      sendJson(res, 201, { style: await userStyles.create(user.id, await readBody(req, 64 * 1024)) });
+      sendJson(res, 201, { style: await runtime().styles.create(user.id, await readBody(req, 64 * 1024)) });
       return true;
     }
     if (parts.length === 4 && parts[3] === "draft" && req.method === "POST") {
@@ -4961,11 +4994,11 @@ async function handleAccountApi(req, res, parts, url) {
       return true;
     }
     if (parts.length === 4 && req.method === "PUT") {
-      sendJson(res, 200, { style: await userStyles.update(user.id, parts[3], await readBody(req, 64 * 1024)) });
+      sendJson(res, 200, { style: await runtime().styles.update(user.id, parts[3], await readBody(req, 64 * 1024)) });
       return true;
     }
     if (parts.length === 4 && req.method === "DELETE") {
-      sendJson(res, 200, { removed: await userStyles.remove(user.id, parts[3], await readBody(req, 16 * 1024)) });
+      sendJson(res, 200, { removed: await runtime().styles.remove(user.id, parts[3], await readBody(req, 16 * 1024)) });
       return true;
     }
     sendError(res, "METHOD_NOT_ALLOWED");
@@ -4984,11 +5017,11 @@ async function handleAccountApi(req, res, parts, url) {
   if (parts[1] === "me" && parts[2] === "preferences" && parts.length === 3) {
     await ensureMigrated();
     if (req.method === "GET") {
-      sendJson(res, 200, { preferences: await preferenceRepository.get(user.id) });
+      sendJson(res, 200, { preferences: await runtime().preferences.get(user.id) });
       return true;
     }
     if (req.method === "PATCH") {
-      const preferences = await preferenceRepository.update(user.id, await readBody(req, 16 * 1024));
+      const preferences = await runtime().preferences.update(user.id, await readBody(req, 16 * 1024));
       sendJson(res, 200, { preferences });
       return true;
     }
@@ -5051,14 +5084,16 @@ async function serveLocale(res, url) {
 function createAppServer() {
   const previewPassword = process.env.PREVIEW_PASSWORD;
   const previewOrigin = process.env.RENDER_EXTERNAL_URL;
-  if (process.env.RENDER === "true" && !previewPassword?.trim()) {
+  const useAccounts = process.env.SUMITALE_AUTH_MODE === "supabase";
+  if (!useAccounts && process.env.RENDER === "true" && !previewPassword?.trim()) {
     throw new Error("PREVIEW_PASSWORD is required for the Render preview");
   }
-  if (process.env.RENDER === "true" && STORAGE_BACKEND !== "postgres") {
-    throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for the Render preview");
+  if ((useAccounts || process.env.RENDER === "true") && STORAGE_BACKEND !== "postgres") {
+    throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for hosted Sumitale");
   }
+  const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson }) : null;
   const digest = (value) => createHash("sha256").update(value).digest();
-  const previewCredential = previewPassword && digest(`sumitale:${previewPassword}`);
+  const previewCredential = !hosted && previewPassword && digest(`sumitale:${previewPassword}`);
 
   return http.createServer(async (req, res) => {
     try {
@@ -5067,11 +5102,42 @@ function createAppServer() {
       if (req.method === "GET" && url.pathname === "/healthz") {
         try {
           await fsp.access(path.join(WEB_DIST_DIR, "index.html"), fs.constants.R_OK);
-          if (STORAGE_BACKEND === "postgres") await dataStore.checkConnection();
+          if (STORAGE_BACKEND === "postgres") await defaultStore.checkConnection();
           return sendJson(res, 200, { status: "ok" });
         } catch {
           return sendJson(res, 503, { status: "unavailable" });
         }
+      }
+
+      if (hosted) {
+        const route = url.pathname;
+        const safe = req.method === "GET" || req.method === "HEAD";
+        if (!safe && hosted.isCrossOrigin(req, url)) {
+          res.writeHead(403, { "Cache-Control": "no-store" });
+          return res.end("Forbidden");
+        }
+        if (req.method === "GET" && route === "/auth/callback") return await hosted.callback(req, res, url);
+        if (route.startsWith("/api/auth/")) return await hosted.handle(req, res, url);
+        if (safe && ["/account", "/account/", "/account.css", "/account.js"].includes(route)) {
+          res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+          const file = route.startsWith("/account.") ? route.slice(1) : "account.html";
+          return await serveFile(res, path.join(PUBLIC_DIR, file));
+        }
+        const account = await hosted.authenticate(req);
+        if (!account) {
+          if (safe && (route === "/" || route === "/index.html" || /^\/(?:app|classic)(?:\/|$)/.test(route))) {
+            res.writeHead(302, { Location: "/account/", "Cache-Control": "no-store" });
+            return res.end();
+          }
+          res.setHeader("Cache-Control", "no-store");
+          return sendError(res, "AUTH_REQUIRED");
+        }
+        req.user = {
+          id: account.admin ? LOCAL_USER.id : account.id,
+          kind: account.admin ? "account-admin" : "account",
+          displayName: account.email
+        };
+        return await workspaceContext.run(runtimeFor(account), () => serveApplication(req, res, url));
       }
 
       if (previewCredential) {
@@ -5088,41 +5154,8 @@ function createAppServer() {
         }
       }
 
-      if (url.pathname.startsWith("/api")) {
-        req.user = authenticate(req);
-        if (!req.user) return sendError(res, "AUTH_REQUIRED");
-        await handleApi(req, res, url);
-        return;
-      }
-
-      // The new interface is the front door. The previous workspace stays
-      // available at /classic/ until its remaining features are rebuilt.
-      if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === WEB_URL_PREFIX) {
-        res.writeHead(302, { Location: `${WEB_URL_PREFIX}/`, "Cache-Control": "no-store" });
-        return res.end();
-      }
-
-      if (url.pathname === CLASSIC_URL_PREFIX) {
-        res.writeHead(308, { Location: `${CLASSIC_URL_PREFIX}/` });
-        return res.end();
-      }
-
-      if (url.pathname === `${CLASSIC_URL_PREFIX}/`) {
-        await serveFile(res, path.join(PUBLIC_DIR, "index.html"));
-        return;
-      }
-
-      if (url.pathname.startsWith(`${WEB_URL_PREFIX}/`)) {
-        await serveWebApp(req, res, url);
-        return;
-      }
-
-      if (url.pathname.startsWith("/locales/")) {
-        await serveLocale(res, url);
-        return;
-      }
-
-      await serveStatic(req, res, url);
+      req.user = authenticate(req);
+      await serveApplication(req, res, url);
     } catch (error) {
       if (res.headersSent) {
         console.error(error);
@@ -5150,6 +5183,28 @@ function createAppServer() {
       sendError(res, error);
     }
   });
+}
+
+async function serveApplication(req, res, url) {
+  if (url.pathname.startsWith("/api")) {
+    if (!req.user) return sendError(res, "AUTH_REQUIRED");
+    return handleApi(req, res, url);
+  }
+
+  if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === WEB_URL_PREFIX) {
+    res.writeHead(302, { Location: `${WEB_URL_PREFIX}/`, "Cache-Control": "no-store" });
+    return res.end();
+  }
+
+  if (url.pathname === CLASSIC_URL_PREFIX) {
+    res.writeHead(308, { Location: `${CLASSIC_URL_PREFIX}/` });
+    return res.end();
+  }
+
+  if (url.pathname === `${CLASSIC_URL_PREFIX}/`) return serveFile(res, path.join(PUBLIC_DIR, "index.html"));
+  if (url.pathname.startsWith(`${WEB_URL_PREFIX}/`)) return serveWebApp(req, res, url);
+  if (url.pathname.startsWith("/locales/")) return serveLocale(res, url);
+  return serveStatic(req, res, url);
 }
 
 if (require.main === module) {

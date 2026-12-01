@@ -35,7 +35,9 @@ In Sumitale, open **Settings** to test the connection and choose a model availab
 
 ### PostgreSQL and Render
 
-The default storage backend uses a local JSON file. To use Supabase, set `NOVEL_STUDIO_STORAGE=postgres` and put the Session pooler connection string in `DATABASE_URL`. See the [database setup and Render preview guide](docs/FOUNDATION.md#database) for certificate verification, credential setup, and the password-protected preview.
+The default storage backend uses a local JSON file. To use Supabase, set `NOVEL_STUDIO_STORAGE=postgres` and put the Session pooler connection string in `DATABASE_URL`. See the [database setup and Render guide](docs/FOUNDATION.md#database) for certificate verification and deployment settings.
+
+Hosted Sumitale supports email registration and sign-in with Supabase Auth. Writers get private libraries. The server assigns administrator access to the Supabase user UUID configured during [Render setup](docs/FOUNDATION.md#render-preview).
 
 ## Development checks
 

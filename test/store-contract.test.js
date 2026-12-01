@@ -175,9 +175,10 @@ test("postgres: tables live outside the published schema, with row level securit
     await store.ready();
     const pool = poolFromEnvironment({ DATABASE_URL: server.url });
     const { rows } = await pool.query("select tablename, rowsecurity from pg_tables where schemaname = 'novel_studio' order by tablename");
-    assert.deepEqual(rows.map((row) => [row.tablename, row.rowsecurity]), [["schema_migrations", true], ["store_documents", true], ["store_meta", true], ["store_records", true], ["works", true]]);
+    assert.deepEqual(rows.map((row) => row.tablename), ["account_sessions", "account_workspaces", "accounts", "schema_migrations", "store_documents", "store_meta", "store_records", "works"]);
+    assert.ok(rows.every((row) => row.rowsecurity));
     assert.equal((await pool.query("select count(*)::int as n from pg_tables where schemaname = 'public'")).rows[0].n, 0);
-    assert.deepEqual((await pool.query("select version from novel_studio.schema_migrations")).rows, [{ version: 1 }]);
+    assert.deepEqual((await pool.query("select version from novel_studio.schema_migrations order by version")).rows, [{ version: 1 }, { version: 2 }]);
     await pool.end();
   } finally { await store.close(); await server.stop(); }
 });

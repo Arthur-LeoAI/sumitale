@@ -59,26 +59,35 @@ function createJsonStore(filePath) {
     }
   }
 
-  async function read() {
+  const read = async () => {
     await writeTail;
     return readFile();
-  }
+  };
+
+  return createSnapshotStore({ filePath: resolvedFile, read, update(mutator) {
+    const operation = writeTail.then(async () => {
+      const [snapshot, result] = await mutator(await readFile());
+      await writeFile(snapshot);
+      return result;
+    });
+    writeTail = operation.catch(() => {});
+    return operation;
+  } });
+}
+
+// The story-store contract on top of an atomic, private snapshot.
+function createSnapshotStore({ filePath, read, update }) {
 
   function write(value) {
     const snapshot = JSON.parse(JSON.stringify(normalizeDatabase(value)));
-    const operation = writeTail.then(async () => {
-      const previous = await readFile();
+    return update((previous) => {
       if (snapshot.storeRevision !== undefined && snapshot.storeRevision !== (previous.storeRevision || 0)) {
         throw appError("STORE_REVISION_CONFLICT");
       }
       if (snapshot.schemaVersion >= 3) bumpVersions(previous, snapshot);
       snapshot.storeRevision = (previous.storeRevision || 0) + 1;
-      await writeFile(snapshot);
-      return snapshot;
+      return [snapshot, snapshot];
     });
-
-    writeTail = operation.catch(() => {});
-    return operation;
   }
 
   function transact(mutator) {
@@ -86,18 +95,13 @@ function createJsonStore(filePath) {
       throw new TypeError("transact requires a mutator function");
     }
 
-    const operation = writeTail.then(async () => {
-      const database = await readFile();
+    return update(async (database) => {
       const previous = structuredClone(database);
       const result = await mutator(database);
       if (database.schemaVersion >= 3) bumpVersions(previous, database);
       database.storeRevision = (previous.storeRevision || 0) + 1;
-      await writeFile(database);
-      return result;
+      return [database, result];
     });
-
-    writeTail = operation.catch(() => {});
-    return operation;
   }
 
   // Story-by-story access. New code uses these instead of `read` / `transact`,
@@ -199,7 +203,7 @@ function createJsonStore(filePath) {
   }
 
   return {
-    filePath: resolvedFile,
+    filePath,
     read,
     write,
     transact,
@@ -218,5 +222,6 @@ module.exports = {
   DOCUMENT_COLLECTIONS,
   RECORD_COLLECTIONS,
   createJsonStore,
+  createSnapshotStore,
   normalizeDatabase
 };

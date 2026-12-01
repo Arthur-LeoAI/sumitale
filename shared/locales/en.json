@@ -430,6 +430,7 @@
     }
   },
   "settings": {
+    "account": "Your account",
     "title": "Settings",
     "general": "Language and theme are at the top of every page.",
     "ai": {

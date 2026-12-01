@@ -27,5 +27,11 @@ services:
         value: deepseek-flash
       - key: DEEPSEEK_API_KEY
         sync: false
-      - key: PREVIEW_PASSWORD
-        generateValue: true
+      - key: SUMITALE_AUTH_MODE
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUMITALE_ADMIN_USER_ID
+        sync: false

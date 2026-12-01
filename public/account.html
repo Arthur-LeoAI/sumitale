@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/account.css">
+    <title>Sumitale · 账号</title>
+    <script src="/account.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header"><a class="wordmark" href="/">Sumitale</a></header>
+    <main>
+      <section class="account-panel" aria-labelledby="account-title">
+        <h1 id="account-title">登录 Sumitale</h1>
+        <p id="intro">登录后，在自己的工作台里整理故事、写作和保存作品。</p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <form id="credentials" method="post" action="/api/auth/login">
+          <div class="choice" aria-label="账号操作">
+            <button type="button" class="secondary" id="login-option" aria-pressed="true">登录</button>
+            <button type="button" class="secondary" id="register-option" aria-pressed="false">注册</button>
+          </div>
+          <label for="email">邮箱</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+          <button class="primary" type="submit" id="submit">登录</button>
+        </form>
+        <section id="signed-in" hidden>
+          <p id="account-email"></p>
+          <div class="actions">
+            <a class="primary" href="/app/">进入写作工作台</a>
+            <button class="secondary" type="button" id="sign-out">退出登录</button>
+          </div>
+        </section>
+      </section>
+      <section class="account-panel admin" id="admin" aria-labelledby="admin-title" hidden>
+        <h2 id="admin-title">账号管理</h2>
+        <div class="account-table"><table>
+          <thead><tr><th scope="col">邮箱</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+          <tbody id="accounts"></tbody>
+        </table></div>
+        <div class="actions" id="account-pages" hidden>
+          <button class="secondary" type="button" id="previous-accounts">上一页</button>
+          <button class="secondary" type="button" id="next-accounts">下一页</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

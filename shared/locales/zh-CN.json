@@ -7,7 +7,8 @@
     "legacyLink": "打开当前的工作台",
     "loading": "加载中…",
     "notFoundTitle": "这个页面不存在",
-    "backHome": "回到我的作品"
+    "backHome": "回到我的作品",
+    "signIn": "登录"
   },
   "home": {
     "eyebrow": "新的故事",
@@ -34,6 +35,7 @@
     "changeLater": "每部作品都可以随时更改。",
     "libraryHeading": "我的作品",
     "emptyLibrary": "还没有作品。你的故事会出现在这里。",
+    "guestLibrary": "登录后可查看自己的作品、导入稿件或打开样章。",
     "status": {
       "shape": "梳理中",
       "write": "写作中"

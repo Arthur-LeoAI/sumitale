@@ -4,8 +4,14 @@ const form = element("credentials");
 const title = element("account-title");
 const intro = element("intro");
 const status = element("status");
+const query = new URLSearchParams(window.location.search);
+const next = query.get("next");
 let register = false;
 let offset = 0;
+
+try {
+  if (localStorage.getItem("novel-studio:theme") === "candle") document.documentElement.dataset.theme = "candle";
+} catch { /* Default to the paper theme. */ }
 
 function message(text, error = false) {
   status.textContent = text;
@@ -22,16 +28,25 @@ async function request(route, method = "GET", data) {
   return body;
 }
 
-function setMode(next) {
-  register = next;
+function setMode(isRegistration) {
+  register = isRegistration;
   title.textContent = register ? "创建 Sumitale 账号" : "登录 Sumitale";
-  intro.textContent = register ? "用邮箱创建账号，开始搭建自己的故事。" : "登录后，在自己的工作台里整理故事、写作和保存作品。";
-  element("login-option").setAttribute("aria-pressed", String(!register));
-  element("register-option").setAttribute("aria-pressed", String(register));
+  intro.textContent = register ? "用邮箱创建账号，开始你的写作。" : "用邮箱登录，继续你的写作。";
+  element("mode-prompt").textContent = register ? "已有账号？" : "还没有账号？";
+  element("mode-switch").textContent = register ? "返回登录" : "立即注册";
   element("password").autocomplete = register ? "new-password" : "current-password";
   element("password").minLength = register ? 8 : 0;
+  showPassword(false);
   element("submit").textContent = register ? "注册" : "登录";
   message("");
+}
+
+function showPassword(show) {
+  const toggle = element("password-toggle");
+  element("password").type = show ? "text" : "password";
+  toggle.textContent = show ? "隐藏" : "显示";
+  toggle.setAttribute("aria-pressed", String(show));
+  toggle.setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
 }
 
 async function loadAccounts() {
@@ -67,46 +82,50 @@ async function loadAccounts() {
 }
 
 async function loadAccount() {
-  const { account } = await request("status");
+  const { account, redirectTo } = await request(`status?${new URLSearchParams(next ? { next } : {})}`);
   if (!account) return;
   title.textContent = "你的 Sumitale 账号";
   intro.hidden = true;
   form.hidden = true;
   element("signed-in").hidden = false;
   element("account-email").textContent = account.email;
+  element("continue-workspace").href = redirectTo || "/app/";
   element("admin").hidden = !account.admin;
   if (account.admin) await loadAccounts();
 }
 
-element("login-option").addEventListener("click", () => setMode(false));
-element("register-option").addEventListener("click", () => setMode(true));
+element("mode-switch").addEventListener("click", () => setMode(!register));
+element("password-toggle").addEventListener("click", () => showPassword(element("password").type === "password"));
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = element("submit");
   button.disabled = true;
+  element("mode-switch").disabled = true;
   try {
-    await request(register ? "register" : "login", "POST", Object.fromEntries(new FormData(form)));
+    const data = Object.fromEntries(new FormData(form));
+    if (next) data.next = next;
+    const { redirectTo } = await request(register ? "register" : "login", "POST", data);
     form.reset();
     if (register) {
       setMode(false);
       message("请打开邮箱中的确认链接，然后用该邮箱登录。");
     } else {
-      window.location.assign("/app/");
+      window.location.assign(redirectTo || "/app/");
     }
   } catch (error) {
     message(error.message, true);
   } finally {
     button.disabled = false;
+    element("mode-switch").disabled = false;
   }
 });
 
 element("sign-out").addEventListener("click", () => request("logout", "POST")
-  .then(() => window.location.assign("/account/"))
+  .then(() => window.location.assign("/"))
   .catch((error) => message(error.message, true)));
 element("previous-accounts").addEventListener("click", () => { offset -= 50; loadAccounts().catch((error) => message(error.message, true)); });
 element("next-accounts").addEventListener("click", () => { offset += 50; loadAccounts().catch((error) => message(error.message, true)); });
 
-const query = new URLSearchParams(window.location.search);
 if (query.has("verified")) message("邮箱已确认，可以登录了。");
 if (query.has("confirmation")) message("确认链接已失效，请确认邮箱或重新注册。", true);
 loadAccount().catch((error) => message(error.message, true));

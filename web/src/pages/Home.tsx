@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router-dom";
-import { api, errorText, type StoryFocus, type StoryLanguage, type WorkSummary } from "../api";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { api, errorText, signInUrl, type StoryFocus, type StoryLanguage, type WorkSummary } from "../api";
 import ImportDialog from "../components/ImportDialog";
 import Welcome, { openSample } from "../components/Welcome";
 import { Notice, Ornament, PreferenceControls, RuleHeading, Wordmark, useDocumentTitle } from "../components/common";
 import { formatCount, formatRelativeTime } from "../format";
 import { UI_LOCALES } from "../i18n";
 import { usePreferences } from "../preferences";
+import { readHomeAction, rememberHomeAction, type HomeAction } from "../homeEntry";
 import { defaultSection, workPath } from "../sections";
 
 function PathCard({ focus, selected, onSelect }: { focus: StoryFocus; selected: boolean; onSelect: () => void }) {
@@ -62,21 +63,26 @@ function WorkCard({ work }: { work: WorkSummary }) {
 
 export default function Home() {
   const { t } = useTranslation();
-  const { locale, welcomedAt } = usePreferences();
+  const { locale, welcomedAt, accountKind } = usePreferences();
   const navigate = useNavigate();
+  const location = useLocation();
   useDocumentTitle();
   const premiseRef = useRef<HTMLInputElement | null>(null);
+  const [pending] = useState(() => readHomeAction());
+  const draft = pending?.type === "create" ? pending.draft : null;
+  const guest = accountKind === "guest";
 
-  const [premise, setPremise] = useState("");
-  const [focus, setFocus] = useState<StoryFocus>("shape");
+  const [premise, setPremise] = useState(draft?.premise ?? "");
+  const [focus, setFocus] = useState<StoryFocus>(draft?.focus ?? "shape");
   // A new story is written in the interface language unless the writer says otherwise.
-  const [storyLanguage, setStoryLanguage] = useState<StoryLanguage | null>(null);
+  const [storyLanguage, setStoryLanguage] = useState<StoryLanguage | null>(draft?.language ?? null);
   const [creating, setCreating] = useState(false);
   const [works, setWorks] = useState<WorkSummary[] | null>(null);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
+    if (!accountKind || guest) return;
     let active = true;
     api.listWorks()
       .then((result) => active && setWorks(result.works))
@@ -89,29 +95,44 @@ export default function Home() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [accountKind, guest]);
 
-  async function openSampleStory() {
-    try {
-      const workId = await openSample(locale);
-      navigate(workPath(workId, "write"));
-    } catch (cause) {
-      setError(errorText(t, cause));
+  const perform = useCallback(async (action: HomeAction) => {
+    if (guest) {
+      rememberHomeAction(action);
+      window.location.assign(signInUrl("/app/?resume=1"));
+      return;
     }
-  }
-
-  async function begin(event: FormEvent) {
-    event.preventDefault();
-    if (creating) return;
+    if (action.type === "import") {
+      setImporting(true);
+      return;
+    }
     setCreating(true);
     setError("");
     try {
-      const { work } = await api.createWork({ premise: premise.trim(), language: storyLanguage ?? locale, focus });
-      navigate(workPath(work.id, defaultSection(focus)));
+      if (action.type === "sample") {
+        navigate(workPath(await openSample(action.language), "write"));
+      } else {
+        const { work } = await api.createWork(action.draft);
+        navigate(workPath(work.id, defaultSection(action.draft.focus)));
+      }
     } catch (cause) {
       setError(errorText(t, cause));
+    } finally {
       setCreating(false);
     }
+  }, [guest, navigate, t]);
+
+  useEffect(() => {
+    if (!accountKind || guest || new URLSearchParams(location.search).get("resume") !== "1") return;
+    const action = readHomeAction(true);
+    navigate("/", { replace: true });
+    if (action) void perform(action);
+  }, [accountKind, guest, location.search, navigate, perform]);
+
+  function begin(event: FormEvent) {
+    event.preventDefault();
+    if (!creating && accountKind) void perform({ type: "create", draft: { premise: premise.trim(), language: storyLanguage ?? locale, focus } });
   }
 
   return (
@@ -123,7 +144,7 @@ export default function Home() {
       </header>
 
       <main id="main" className="shell-main">
-        {welcomedAt === null && works !== null && works.length === 0 ? (
+        {!guest && welcomedAt === null && works !== null && works.length === 0 ? (
           <Welcome onStartOwn={() => premiseRef.current?.focus()} />
         ) : null}
         <form className="home-new" onSubmit={begin} data-testid="new-story-form">
@@ -166,7 +187,7 @@ export default function Home() {
               <PathCard focus="write" selected={focus === "write"} onSelect={() => setFocus("write")} />
             </div>
             <div className="begin-row">
-              <button type="submit" className="btn primary begin-button" disabled={creating} data-testid="begin-button">
+              <button type="submit" className="btn primary begin-button" disabled={creating || !accountKind} data-testid="begin-button">
                 {creating ? t("home.beginning") : t("home.begin")}
               </button>
               <span className="muted begin-hint">{t("home.changeLater")}</span>
@@ -177,18 +198,18 @@ export default function Home() {
 
         <section className="home-section" aria-label={t("home.libraryHeading")} data-testid="library">
           <RuleHeading>{t("home.libraryHeading")}</RuleHeading>
-          {works === null ? (
+          {!guest && works === null ? (
             <p className="muted library-empty" data-testid="library-loading">{t("app.loading")}</p>
           ) : (
             <>
-              {works.length === 0 ? <p className="muted library-empty" data-testid="library-empty">{t("home.emptyLibrary")}</p> : null}
+              {guest || !works?.length ? <p className="muted library-empty" data-testid="library-empty">{t(guest ? "home.guestLibrary" : "home.emptyLibrary")}</p> : null}
               <div className="card-grid">
-                {works.map((work) => <WorkCard key={work.id} work={work} />)}
-                <button type="button" className="card import-card" onClick={() => setImporting(true)} data-testid="import-open">
+                {works?.map((work) => <WorkCard key={work.id} work={work} />)}
+                <button type="button" className="card import-card" disabled={creating} onClick={() => void perform({ type: "import" })} data-testid="import-open">
                   <span className="display import-card-title">{t("import.title")}</span>
                   <span className="muted">{t("import.formats")}</span>
                 </button>
-                <button type="button" className="card import-card" onClick={() => void openSampleStory()} data-testid="sample-open">
+                <button type="button" className="card import-card" disabled={creating} onClick={() => void perform({ type: "sample", language: locale })} data-testid="sample-open">
                   <span className="display import-card-title">{t("welcome.sample")}</span>
                   <span className="muted">{t("welcome.sampleHint")}</span>
                 </button>

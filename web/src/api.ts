@@ -18,6 +18,10 @@ export class ApiError extends Error {
   }
 }
 
+export function signInUrl(next = "/app/") {
+  return `/account/?${new URLSearchParams({ next })}`;
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
@@ -28,7 +32,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = body?.error ?? {};
-    if (response.status === 401 && error.code === "AUTH_REQUIRED") window.location.assign("/account/");
+    if (response.status === 401 && error.code === "AUTH_REQUIRED") {
+      window.location.assign(signInUrl(window.location.pathname + window.location.search + window.location.hash));
+    }
     throw new ApiError(response.status, error.code ?? "INTERNAL_ERROR", error.message ?? `HTTP ${response.status}`, error.params ?? {});
   }
   return body as T;

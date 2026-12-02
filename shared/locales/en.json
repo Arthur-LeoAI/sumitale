@@ -7,7 +7,8 @@
     "legacyLink": "Open the current workspace",
     "loading": "Loading…",
     "notFoundTitle": "This page does not exist",
-    "backHome": "Back to your library"
+    "backHome": "Back to your library",
+    "signIn": "Sign in"
   },
   "home": {
     "eyebrow": "A new story",
@@ -34,6 +35,7 @@
     "changeLater": "You can change this for any story, at any time.",
     "libraryHeading": "Your library",
     "emptyLibrary": "No stories yet. Yours will appear here.",
+    "guestLibrary": "Sign in to view your stories, import a manuscript, or open the sample story.",
     "status": {
       "shape": "Shaping",
       "write": "Writing"

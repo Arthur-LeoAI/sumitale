@@ -69,18 +69,28 @@ test("hosted email sessions, private libraries, and a server-provisioned adminis
   const { work: oldWork } = await existing.json();
   const front = await call("/");
   assert.equal(front.status, 302);
-  assert.equal(front.headers.get("location"), "/account/");
+  assert.equal(front.headers.get("location"), "/app/");
   assert.equal(front.headers.get("www-authenticate"), null);
+  const guest = await call("/api/session");
+  assert.equal(guest.status, 200);
+  assert.equal((await guest.json()).user.kind, "guest");
+  const privateRoute = await call(`/app/works/${oldWork.id}/write`);
+  assert.equal(privateRoute.status, 302);
+  assert.equal(new URL(privateRoute.headers.get("location"), base).searchParams.get("next"), `/app/works/${oldWork.id}/write`);
   const form = await call("/account/");
   assert.match(await form.text(), /登录 Sumitale/);
+  assert.equal((await call("/api/works")).status, 401);
+  assert.equal((await call("/api/works", { method: "POST", body: { title: "Guest manuscript" } })).status, 401);
   assert.equal((await call("/api/backup")).status, 401);
+  assert.equal((await call("/data/covers/owner-cover.webp")).status, 401);
 
-  const registration = await call("/api/auth/register", { method: "POST", body: { email: "writer@example.com", password: "test-password" } });
+  const next = "/app/?resume=1";
+  const registration = await call("/api/auth/register", { method: "POST", body: { email: "writer@example.com", password: "test-password", next } });
   assert.equal(registration.status, 200);
-  const verifier = registration.headers.get("set-cookie").split(";")[0];
-  const verified = await call("/auth/callback?code=provider-confirmation", { cookie: verifier });
+  const confirmationCookies = registration.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+  const verified = await call("/auth/callback?code=provider-confirmation", { cookie: confirmationCookies });
   assert.equal(verified.status, 303);
-  assert.equal(verified.headers.get("location"), "/app/");
+  assert.equal(verified.headers.get("location"), next);
   const writer = verified.headers.getSetCookie()[0].split(";")[0];
   assert.match(verified.headers.getSetCookie()[0], /HttpOnly.*Secure/);
   assert.deepEqual((await (await call("/api/works", { cookie: writer })).json()).works, []);
@@ -92,8 +102,9 @@ test("hosted email sessions, private libraries, and a server-provisioned adminis
   assert.equal((await call("/api/auth/admin/accounts", { cookie: writer })).status, 403);
   assert.equal((await call("/api/auth/logout", { method: "POST", cookie: writer, callerOrigin: "https://outside.test" })).status, 403);
 
-  const login = await call("/api/auth/login", { method: "POST", body: { email: "owner@example.com", password: "test-password" } });
+  const login = await call("/api/auth/login", { method: "POST", body: { email: "owner@example.com", password: "test-password", next: "//outside.test/redirect" } });
   assert.equal(login.status, 200);
+  assert.equal((await login.json()).redirectTo, "/app/");
   const owner = login.headers.get("set-cookie").split(";")[0];
   assert.equal((await call(`/api/auth/admin/accounts/${identities['owner@example.com']}`, { method: "PATCH", cookie: owner, body: { suspended: true } })).status, 403);
   assert.equal((await call(`/api/works/${oldWork.id}`, { cookie: owner })).status, 200);

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+import { signInUrl } from "../api";
 import { UI_LOCALES, isUiLocale } from "../i18n";
 import { usePreferences } from "../preferences";
 
@@ -44,7 +45,7 @@ export function Wordmark({ size = 28 }: { size?: number }) {
 /** Interface language and theme. Shown in every page's header or sidebar. */
 export function PreferenceControls() {
   const { t } = useTranslation();
-  const { locale, theme, setLocale, toggleTheme } = usePreferences();
+  const { locale, theme, setLocale, toggleTheme, accountKind } = usePreferences();
   return (
     <nav className="preference-controls" aria-label={t("app.headerNav")}>
       <label className="visually-hidden" htmlFor="ui-locale">{t("language.label")}</label>
@@ -59,7 +60,9 @@ export function PreferenceControls() {
           <option key={code} value={code} lang={code}>{t(`language.names.${code}`)}</option>
         ))}
       </select>
-      <Link className="btn quiet" to="/settings" data-testid="settings-link">{t("settings.title")}</Link>
+      {accountKind === "guest"
+        ? <a className="btn quiet" href={signInUrl()}>{t("app.signIn")}</a>
+        : accountKind && <Link className="btn quiet" to="/settings" data-testid="settings-link">{t("settings.title")}</Link>}
       <button
         type="button"
         className="btn quiet"

@@ -4,6 +4,8 @@ import { api, errorText } from "./api";
 import { isUiLocale, rememberLocale, type UiLocale } from "./i18n";
 import { applyTheme, isTheme, type Theme } from "./theme";
 
+type PreferencePatch = { uiLocale?: UiLocale; theme?: Theme; welcomed?: true };
+
 interface PreferencesValue {
   locale: UiLocale;
   theme: Theme;
@@ -29,6 +31,11 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
   // What the writer has already chosen on this page: a slower answer from the
   // server must not undo it.
   const chosen = useRef({ locale: false, theme: false });
+  const pending = useRef<PreferencePatch>({});
+
+  const persist = useCallback((patch: PreferencePatch) => {
+    api.updatePreferences(patch).then(() => setNotice("")).catch((error) => setNotice(errorText(t, error)));
+  }, [t]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -43,7 +50,10 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
     api.session()
       .then(({ preferences, user }) => {
         if (!active) return;
-        setAccountKind(user?.kind ?? null);
+        const kind = user?.kind ?? "local-dev";
+        setAccountKind(kind);
+        if (kind !== "guest" && Object.keys(pending.current).length) persist(pending.current);
+        pending.current = {};
         setWelcomedAt(preferences.welcomedAt ?? null);
         if (!preferences.updatedAt) return;
         if (!chosen.current.locale && isUiLocale(preferences.uiLocale) && preferences.uiLocale !== i18n.resolvedLanguage) {
@@ -52,7 +62,11 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
         }
         if (!chosen.current.theme && isTheme(preferences.theme)) setTheme(preferences.theme);
       })
-      .catch((error) => active && setNotice(errorText(t, error)));
+      .catch((error) => {
+        if (!active) return;
+        setAccountKind("unknown");
+        setNotice(errorText(t, error));
+      });
     return () => {
       active = false;
     };
@@ -60,9 +74,10 @@ export function PreferencesProvider({ initialTheme, children }: { initialTheme: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const save = useCallback((patch: { uiLocale?: UiLocale; theme?: Theme; welcomed?: true }) => {
-    api.updatePreferences(patch).then(() => setNotice("")).catch((error) => setNotice(errorText(t, error)));
-  }, [t]);
+  const save = useCallback((patch: PreferencePatch) => {
+    if (!accountKind) Object.assign(pending.current, patch);
+    else if (accountKind !== "guest") persist(patch);
+  }, [accountKind, persist]);
 
   const value = useMemo<PreferencesValue>(() => ({
     locale,

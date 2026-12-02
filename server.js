@@ -28,7 +28,7 @@ const {
 const { createJsonStore } = require("./src/storage");
 const { createPostgresStore, poolFromEnvironment } = require("./src/postgres-store");
 const { createAccountStore } = require("./src/account-store");
-const { createHostedAuth } = require("./src/hosted-auth");
+const { accountPagePath, createHostedAuth } = require("./src/hosted-auth");
 const { createTaskService, taskContext } = require("./src/tasks");
 const { createBetaApi } = require("./src/beta-api");
 const { normalizeTemporalFact, selectTemporalFacts, invalidateDependencies, classifyConflict, adjudicateConflict } = require("./src/temporal");
@@ -78,7 +78,7 @@ const {
 } = require("./src/studio");
 const { appError, toErrorResponse } = require("./src/errors");
 const { assertOwner, authenticate, LOCAL_USER } = require("./src/auth");
-const { createPreferenceRepository } = require("./src/preferences");
+const { createPreferenceRepository, normalizePreferences } = require("./src/preferences");
 const { continuityFacts, describeCanon, WORLD_FACT_ID } = require("./src/canon-model");
 const { createCanonRepository } = require("./src/canon-store");
 const { createCanonApi } = require("./src/canon-api");
@@ -5092,6 +5092,16 @@ function createAppServer() {
     throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for hosted Sumitale");
   }
   const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson }) : null;
+  const accountFiles = hosted && new Map([
+    ["/account", path.join(PUBLIC_DIR, "account.html")],
+    ["/account/", path.join(PUBLIC_DIR, "account.html")],
+    ["/account.css", path.join(PUBLIC_DIR, "account.css")],
+    ["/account.js", path.join(PUBLIC_DIR, "account.js")],
+    ["/account-harbor.webp", path.join(PUBLIC_DIR, "account-harbor.webp")],
+    ["/account-tokens.css", path.join(ROOT, "web", "src", "styles", "tokens.css")],
+    ["/account-fell.woff2", require.resolve("@fontsource/im-fell-english-sc/files/im-fell-english-sc-latin-400-normal.woff2")],
+    ["/account-garamond.woff2", require.resolve("@fontsource/eb-garamond/files/eb-garamond-latin-400-normal.woff2")]
+  ]);
   const digest = (value) => createHash("sha256").update(value).digest();
   const previewCredential = !hosted && previewPassword && digest(`sumitale:${previewPassword}`);
 
@@ -5118,15 +5128,27 @@ function createAppServer() {
         }
         if (req.method === "GET" && route === "/auth/callback") return await hosted.callback(req, res, url);
         if (route.startsWith("/api/auth/")) return await hosted.handle(req, res, url);
-        if (safe && ["/account", "/account/", "/account.css", "/account.js"].includes(route)) {
-          res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-          const file = route.startsWith("/account.") ? route.slice(1) : "account.html";
-          return await serveFile(res, path.join(PUBLIC_DIR, file));
+        const accountFile = safe && accountFiles.get(route);
+        if (accountFile) {
+          if (route === "/account" || route === "/account/") {
+            res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+          }
+          return await serveFile(res, accountFile);
+        }
+        if (safe && (["/", "/index.html", "/app", "/app/", "/app/favicon.svg"].includes(route) || /^\/app\/assets\/[\w.-]+$/.test(route))) {
+          return await serveApplication(req, res, url);
         }
         const account = await hosted.authenticate(req);
         if (!account) {
-          if (safe && (route === "/" || route === "/index.html" || /^\/(?:app|classic)(?:\/|$)/.test(route))) {
-            res.writeHead(302, { Location: "/account/", "Cache-Control": "no-store" });
+          if (req.method === "GET" && route === "/api/session") {
+            return sendJson(res, 200, {
+              user: { id: "", kind: "guest", displayName: "" },
+              brand: { codename: brand.codename },
+              preferences: normalizePreferences()
+            });
+          }
+          if (safe && /^\/(?:app|classic)(?:\/|$)/.test(route)) {
+            res.writeHead(302, { Location: accountPagePath(route + url.search), "Cache-Control": "no-store" });
             return res.end();
           }
           res.setHeader("Cache-Control", "no-store");

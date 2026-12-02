@@ -63,8 +63,8 @@ p { margin: 0; }
   padding: 4rem clamp(2rem, 5vw, 5rem);
 }
 
-.back-home { position: absolute; top: 0; right: var(--space-1); display: inline-flex; min-height: 44px; align-items: center; gap: var(--space-2); color: var(--color-text-muted); text-decoration: none; font-size: var(--text-base); }
-.back-home:hover { text-decoration: underline; }
+.back-home { position: absolute; top: 0; right: var(--space-1); display: inline-flex; min-height: 44px; align-items: center; gap: var(--space-2); color: var(--color-text-muted); text-decoration: none; font-size: var(--text-base); transition: color var(--duration-hover) var(--ease-standard); }
+.back-home:hover { color: var(--color-accent); text-decoration: underline; }
 .back-home svg { width: 1.1rem; height: 1.1rem; }
 .account-panel { width: 100%; max-width: 33rem; margin-inline: auto; }
 .form-heading { text-align: center; margin-bottom: clamp(1.75rem, 3vw, 2.5rem); }
@@ -77,13 +77,17 @@ h1 { font-size: clamp(2.15rem, 4vw, 4.25rem); }
 
 .field-group + .field-group { margin-top: var(--space-4); }
 label { display: block; margin-bottom: var(--space-2); font-size: var(--text-base); font-weight: 600; }
-input { display: block; width: 100%; min-height: 54px; padding: .65rem .9rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: inherit; }
+input { display: block; width: 100%; min-height: 54px; padding: .65rem .9rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text); font: inherit; transition: border-color var(--duration-hover) var(--ease-standard); }
+input:focus { border-color: var(--focus-ring); }
 .password-field { position: relative; }
 .password-field input { padding-right: 4.3rem; }
-button, .primary { min-height: 44px; padding: .55rem 1rem; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; font: 600 .95rem/1.4 system-ui, "Microsoft YaHei", sans-serif; cursor: pointer; }
+button, .primary { min-height: 44px; padding: .55rem 1rem; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; font: 600 .95rem/1.4 var(--font-ui); cursor: pointer; transition: background-color var(--duration-hover) var(--ease-standard), color var(--duration-hover) var(--ease-standard), transform var(--duration-hover) var(--ease-standard); }
 button:disabled { opacity: .55; cursor: default; }
 .primary { display: inline-flex; align-items: center; justify-content: center; background: var(--color-accent); color: var(--color-on-accent); text-decoration: none; }
 .primary:hover:not(:disabled) { background: var(--color-accent-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .primary:active:not(:disabled) { transform: translateY(1px); }
+}
 #submit { width: 100%; min-height: 56px; margin-top: var(--space-8); }
 .password-toggle { position: absolute; top: 5px; right: 5px; padding-inline: .8rem; color: var(--color-text-muted); font-size: var(--text-sm); }
 .password-toggle:hover { color: var(--color-text); }

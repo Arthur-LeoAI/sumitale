@@ -1,7 +1,6 @@
 /*
  * Design tokens. Components use only these semantic names, never raw colours.
- * Palette values come from the approved mockup (project/sumi.css):
- * "paper" = light theme, "candle" = dark theme.
+ * "paper" is the light theme and "candle" is the dark theme.
  * scripts/check-tokens.cjs verifies WCAG 2.1 AA contrast for text tokens.
  */
 
@@ -16,10 +15,10 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* Radius: the printed-book look keeps corners nearly square */
+  /* A softer outer surface keeps the smaller printed details crisp. */
   --radius-sm: 3px;
   --radius-md: 6px;
-  --radius-lg: 10px;
+  --radius-lg: 12px;
   --radius-round: 999px;
 
   /* Elevation: card / popover / dialog */
@@ -30,7 +29,7 @@
   /* Motion */
   --duration-hover: 120ms;
   --duration-expand: 200ms;
-  --duration-page: 320ms;
+  --duration-page: 220ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
   /* Type families. Latin: period faces; Chinese: Songti (Noto Serif SC). */
@@ -39,6 +38,7 @@
   --font-fell: "IM Fell English", "Noto Serif SC", "Songti SC", serif;
   --font-fell-sc: "IM Fell English SC", "Noto Serif SC", "Songti SC", serif;
   --font-cjk: "Noto Serif SC", "Songti SC", SimSun, serif;
+  --font-ui: system-ui, "Microsoft YaHei", sans-serif;
 
   /* Type scale */
   --text-xs: 12px;
@@ -58,16 +58,17 @@
   --line-cjk: 1.8;
 
   --control-height: 44px;
+  --color-hover: color-mix(in srgb, var(--color-text) 6%, var(--color-bg));
 }
 
 /* Light theme: paper */
 :root,
 :root[data-theme="paper"] {
-  --color-bg: #f4ede0;
-  --color-surface: #fbf7ee;
-  --color-surface-raised: #fffcf5;
-  --color-surface-sunk: #ebe2d0;
-  --color-border: #d9cdb8;
+  --color-bg: #f7f2e8;
+  --color-surface: #fbf7ef;
+  --color-surface-raised: #fffaf2;
+  --color-surface-sunk: #efe8da;
+  --color-border: #dfd4c0;
   --color-border-strong: #b5a68c;
 
   --color-text: #2a211a;

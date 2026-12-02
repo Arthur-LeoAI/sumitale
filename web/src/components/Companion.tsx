@@ -1,6 +1,6 @@
 import { ThreeWays } from "./ThreeWays";
 import { StylePicker } from "./StylePicker";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
 import {
@@ -362,9 +362,24 @@ export default function Companion({ context }: { context: WriteContext }) {
       });
   }
 
+  function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
+    const current = TABS.indexOf(tab);
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight": next = (current + 1) % TABS.length; break;
+      case "ArrowLeft": next = (current + TABS.length - 1) % TABS.length; break;
+      case "Home": next = 0; break;
+      case "End": next = TABS.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    setTab(TABS[next]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  }
+
   return (
     <div className="companion" data-testid="companion">
-      <div role="tablist" aria-label={t("write.companion")} className="tabs">
+      <div role="tablist" aria-label={t("write.companion")} className="tabs" onKeyDown={navigateTabs}>
         {TABS.map((item) => (
           <button
             key={item}
@@ -373,6 +388,7 @@ export default function Companion({ context }: { context: WriteContext }) {
             id={`tab-${item}`}
             aria-selected={tab === item}
             aria-controls={`panel-${item}`}
+            tabIndex={tab === item ? 0 : -1}
             className={tab === item ? "btn on" : "btn"}
             onClick={() => setTab(item)}
             data-testid={`tab-${item}`}
@@ -381,18 +397,21 @@ export default function Companion({ context }: { context: WriteContext }) {
           </button>
         ))}
       </div>
-      <hr className="rule" />
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {/* Both stay mounted so a running generation survives a tab switch. */}
-        <div hidden={tab !== "assist"}>
-          <Assistant context={context} onReviewQueued={followReview} />
-        </div>
-        <div hidden={tab !== "checks"}>
-          <Checks context={context} refreshKey={checksKey} />
-        </div>
-        {tab === "brief" ? <BriefPanel context={context} /> : null}
-        {tab === "scenes" ? <ScenesPanel context={context} /> : null}
-        {tab === "history" ? <HistoryPanel context={context} /> : null}
+      <div role="tabpanel" id="panel-brief" aria-labelledby="tab-brief" hidden={tab !== "brief"}>
+        {tab === "brief" && <BriefPanel context={context} />}
+      </div>
+      {/* Keep the assistant and checks mounted while generation is in progress. */}
+      <div role="tabpanel" id="panel-assist" aria-labelledby="tab-assist" hidden={tab !== "assist"}>
+        <Assistant context={context} onReviewQueued={followReview} />
+      </div>
+      <div role="tabpanel" id="panel-checks" aria-labelledby="tab-checks" hidden={tab !== "checks"}>
+        <Checks context={context} refreshKey={checksKey} />
+      </div>
+      <div role="tabpanel" id="panel-scenes" aria-labelledby="tab-scenes" hidden={tab !== "scenes"}>
+        {tab === "scenes" && <ScenesPanel context={context} />}
+      </div>
+      <div role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden={tab !== "history"}>
+        {tab === "history" && <HistoryPanel context={context} />}
       </div>
     </div>
   );

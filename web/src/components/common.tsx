@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { signInUrl } from "../api";
-import { UI_LOCALES, isUiLocale } from "../i18n";
+import { UI_LOCALES } from "../i18n";
 import { usePreferences } from "../preferences";
 
 /** The printer's ornament from the mockup: a rule broken by a small lozenge. */
@@ -46,32 +46,37 @@ export function Wordmark({ size = 28 }: { size?: number }) {
 export function PreferenceControls() {
   const { t } = useTranslation();
   const { locale, theme, setLocale, toggleTheme, accountKind } = usePreferences();
+  const languageGroup = useId();
   return (
     <nav className="preference-controls" aria-label={t("app.headerNav")}>
-      <label className="visually-hidden" htmlFor="ui-locale">{t("language.label")}</label>
-      <select
-        id="ui-locale"
-        className="field"
-        data-testid="locale-select"
-        value={locale}
-        onChange={(event) => isUiLocale(event.target.value) && setLocale(event.target.value)}
-      >
+      <div className="locale-switch" role="radiogroup" aria-label={t("language.label")}>
         {UI_LOCALES.map((code) => (
-          <option key={code} value={code} lang={code}>{t(`language.names.${code}`)}</option>
+          <label className="locale-option" key={code} data-testid={`locale-option-${code}`}>
+            <input
+              type="radio"
+              className="visually-hidden"
+              name={languageGroup}
+              value={code}
+              checked={locale === code}
+              onChange={() => setLocale(code)}
+            />
+            <span lang={code}>{t(`language.names.${code}`)}</span>
+          </label>
         ))}
-      </select>
+      </div>
       {accountKind === "guest"
-        ? <a className="btn quiet" href={signInUrl()}>{t("app.signIn")}</a>
+        ? <a className="btn quiet account-link" href={signInUrl()}>{t("app.signIn")}</a>
         : accountKind && <Link className="btn quiet" to="/settings" data-testid="settings-link">{t("settings.title")}</Link>}
       <button
         type="button"
-        className="btn quiet"
+        className="btn quiet theme-toggle"
         data-testid="theme-toggle"
         aria-pressed={theme === "candle"}
-        aria-label={theme === "paper" ? t("theme.switchToCandle") : t("theme.switchToPaper")}
+        title={theme === "paper" ? t("theme.switchToCandle") : t("theme.switchToPaper")}
         onClick={toggleTheme}
       >
-        {theme === "paper" ? t("theme.candle") : t("theme.paper")}
+        <span className="theme-mark" aria-hidden="true" />
+        {t("theme.candle")}
       </button>
     </nav>
   );

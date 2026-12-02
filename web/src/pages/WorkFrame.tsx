@@ -11,7 +11,7 @@ import World from "./World";
 import Write from "./Write";
 import Companion from "../components/Companion";
 import { StorySearch, StorySettingsDialog } from "../components/StoryTools";
-import { isSection, numeral, orderedSections, workPath, type Section } from "../sections";
+import { isSection, orderedSections, workPath, type Section } from "../sections";
 
 type Loaded = { state: "loading" } | { state: "ready"; work: WorkSummary } | { state: "missing"; message: string };
 
@@ -113,14 +113,13 @@ export default function WorkFrame() {
           </>
         ) : null}
         <nav className="frame-nav" aria-label={t("nav.label")}>
-          {sections.map((item, index) => (
+          {sections.map((item) => (
             <NavLink
               key={item}
               to={workPath(workId, item)}
               className={({ isActive }) => (isActive ? "navitem on" : "navitem")}
               data-testid={`nav-${item}`}
             >
-              <span className="num" aria-hidden="true">{numeral(index)}</span>
               {t(`nav.${item}`)}
             </NavLink>
           ))}

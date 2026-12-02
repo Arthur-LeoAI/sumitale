@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, errorText, signInUrl, type StoryFocus, type StoryLanguage, type WorkSummary } from "../api";
 import ImportDialog from "../components/ImportDialog";
 import Welcome, { openSample } from "../components/Welcome";
-import { Notice, Ornament, PreferenceControls, RuleHeading, Wordmark, useDocumentTitle } from "../components/common";
+import { Notice, PreferenceControls, Wordmark, useDocumentTitle } from "../components/common";
 import { formatCount, formatRelativeTime } from "../format";
 import { UI_LOCALES } from "../i18n";
 import { usePreferences } from "../preferences";
@@ -21,10 +21,11 @@ function PathCard({ focus, selected, onSelect }: { focus: StoryFocus; selected: 
       data-testid={`path-${focus}`}
       onClick={onSelect}
     >
-      <span className="caps accent">{t(`home.${focus}.label`)}</span>
-      <span className="display path-title">{t(`home.${focus}.title`)}</span>
-      <span className="muted">{t(`home.${focus}.body`)}</span>
-      <span className="path-opens">{t(`home.${focus}.opens`)}</span>
+      <span className="path-indicator" aria-hidden="true" />
+      <span className="path-copy">
+        <span className="display path-title">{t(`home.${focus}.title`)}</span>
+        <span className="muted">{t(`home.${focus}.body`)}</span>
+      </span>
     </button>
   );
 }
@@ -67,7 +68,7 @@ export default function Home() {
   const navigate = useNavigate();
   const location = useLocation();
   useDocumentTitle();
-  const premiseRef = useRef<HTMLInputElement | null>(null);
+  const premiseRef = useRef<HTMLTextAreaElement | null>(null);
   const [pending] = useState(() => readHomeAction());
   const draft = pending?.type === "create" ? pending.draft : null;
   const guest = accountKind === "guest";
@@ -136,7 +137,7 @@ export default function Home() {
   }
 
   return (
-    <div className="shell" data-testid="app-shell">
+    <div className="shell home-shell" data-testid="app-shell">
       <a className="skip-link" href="#main">{t("app.skipToContent")}</a>
       <header className="shell-header">
         <Wordmark />
@@ -149,69 +150,83 @@ export default function Home() {
         ) : null}
         <form className="home-new" onSubmit={begin} data-testid="new-story-form">
           <section className="hero" data-testid="hero">
-            <div className="caps">{t("home.eyebrow")}</div>
             <h1 className="display hero-title" data-testid="hero-title">{t("home.heading")}</h1>
-            <Ornament />
             <p className="hero-tagline">{t("home.tagline")}</p>
-            <label htmlFor="premise" className="caps premise-label">{t("home.premiseLabel")}</label>
-            <input
+          </section>
+          <div className="home-composer">
+            <label htmlFor="premise" className="premise-label">{t("home.premiseLabel")}</label>
+            <textarea
               ref={premiseRef}
               id="premise"
               className="field premise-field"
-              type="text"
+              rows={3}
               maxLength={500}
               value={premise}
               placeholder={t("home.premisePlaceholder")}
               onChange={(event) => setPremise(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }}
               data-testid="premise-input"
             />
-            <label className="story-language">
-              <span className="caps">{t("home.storyLanguage")}</span>
-              <select
-                className="field"
-                value={storyLanguage ?? locale}
-                onChange={(event) => setStoryLanguage(event.target.value as StoryLanguage)}
-                data-testid="story-language-select"
-              >
-                {UI_LOCALES.map((code) => (
-                  <option key={code} value={code} lang={code}>{t(`language.names.${code}`)}</option>
-                ))}
-              </select>
-            </label>
-          </section>
-
-          <section className="home-section" aria-label={t("home.beginHeading")}>
-            <RuleHeading>{t("home.beginHeading")}</RuleHeading>
-            <div className="card-grid">
-              <PathCard focus="shape" selected={focus === "shape"} onSelect={() => setFocus("shape")} />
-              <PathCard focus="write" selected={focus === "write"} onSelect={() => setFocus("write")} />
+            <div className="home-paths" role="group" aria-labelledby="home-path-label">
+              <p id="home-path-label" className="home-path-label">{t("home.beginHeading")}</p>
+              <div className="path-grid">
+                <PathCard focus="shape" selected={focus === "shape"} onSelect={() => setFocus("shape")} />
+                <PathCard focus="write" selected={focus === "write"} onSelect={() => setFocus("write")} />
+              </div>
             </div>
             <div className="begin-row">
-              <button type="submit" className="btn primary begin-button" disabled={creating || !accountKind} data-testid="begin-button">
+              <label className="story-language">
+                <span>{t("home.storyLanguage")}</span>
+                <select
+                  className="field"
+                  value={storyLanguage ?? locale}
+                  onChange={(event) => setStoryLanguage(event.target.value as StoryLanguage)}
+                  data-testid="story-language-select"
+                >
+                  {UI_LOCALES.map((code) => (
+                    <option key={code} value={code} lang={code}>{t(`language.names.${code}`)}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" className="btn primary begin-button" disabled={creating || !accountKind} aria-busy={creating} aria-keyshortcuts="Control+Enter Meta+Enter" data-testid="begin-button">
                 {creating ? t("home.beginning") : t("home.begin")}
+                {creating ? <span className="busy-indicator" aria-hidden="true" /> : <span className="arrow-forward" aria-hidden="true" />}
               </button>
-              <span className="muted begin-hint">{t("home.changeLater")}</span>
             </div>
             {error ? <p className="notice" role="alert" data-testid="home-error">{error}</p> : null}
-          </section>
+          </div>
         </form>
 
-        <section className="home-section" aria-label={t("home.libraryHeading")} data-testid="library">
-          <RuleHeading>{t("home.libraryHeading")}</RuleHeading>
+        <section className="home-section home-library" aria-labelledby="home-library-title" data-testid="library">
+          <h2 id="home-library-title" className="display">{t("home.libraryHeading")}</h2>
           {!guest && works === null ? (
             <p className="muted library-empty" data-testid="library-loading">{t("app.loading")}</p>
           ) : (
             <>
               {guest || !works?.length ? <p className="muted library-empty" data-testid="library-empty">{t(guest ? "home.guestLibrary" : "home.emptyLibrary")}</p> : null}
-              <div className="card-grid">
-                {works?.map((work) => <WorkCard key={work.id} work={work} />)}
-                <button type="button" className="card import-card" disabled={creating} onClick={() => void perform({ type: "import" })} data-testid="import-open">
-                  <span className="display import-card-title">{t("import.title")}</span>
-                  <span className="muted">{t("import.formats")}</span>
+              {works?.length ? (
+                <div className="card-grid">
+                  {works.map((work) => <WorkCard key={work.id} work={work} />)}
+                </div>
+              ) : null}
+              <div className="library-actions">
+                <button type="button" className="import-card" disabled={creating} onClick={() => void perform({ type: "import" })} data-testid="import-open">
+                  <span className="library-action-copy">
+                    <span className="display import-card-title">{t("import.title")}</span>
+                    <span className="muted">{t("import.formats")}</span>
+                  </span>
+                  <span className="arrow-forward" aria-hidden="true" />
                 </button>
-                <button type="button" className="card import-card" disabled={creating} onClick={() => void perform({ type: "sample", language: locale })} data-testid="sample-open">
-                  <span className="display import-card-title">{t("welcome.sample")}</span>
-                  <span className="muted">{t("welcome.sampleHint")}</span>
+                <button type="button" className="import-card" disabled={creating} onClick={() => void perform({ type: "sample", language: locale })} data-testid="sample-open">
+                  <span className="library-action-copy">
+                    <span className="display import-card-title">{t("welcome.sample")}</span>
+                    <span className="muted">{t("welcome.sampleHint")}</span>
+                  </span>
+                  <span className="arrow-forward" aria-hidden="true" />
                 </button>
               </div>
             </>

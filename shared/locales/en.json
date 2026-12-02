@@ -13,7 +13,7 @@
   "home": {
     "eyebrow": "A new story",
     "heading": "What tale shall we tell?",
-    "tagline": "One sentence is enough. You bring the idea; the craft is my part.",
+    "tagline": "Start with one sentence and see where the story takes you.",
     "premiseLabel": "In a sentence, what is it about?",
     "premisePlaceholder": "A mapmaker receives an unsigned map drawn in her lost sister's hand.",
     "storyLanguage": "Written in",
@@ -21,13 +21,13 @@
     "shape": {
       "label": "Shape",
       "title": "I have an idea",
-      "body": "We talk it through. I ask plain questions, then sketch your cast, your world and the main events for you to approve.",
+      "body": "Explore your premise with guided questions about the cast, world and plot.",
       "opens": "Opens in Ideate"
     },
     "write": {
       "label": "Write",
       "title": "I'm already writing",
-      "body": "Bring your manuscript. I read it, note who is who and what has happened, and help you carry on from where you stopped.",
+      "body": "Go straight to the editor to draft a chapter or continue writing.",
       "opens": "Opens in Write"
     },
     "begin": "Begin",
@@ -516,7 +516,7 @@
   },
   "search": {
     "label": "Search this story",
-    "placeholder": "Search this story (Ctrl+K)",
+    "placeholder": "Search this story",
     "none": "Nothing found."
   },
   "welcome": {

@@ -39,6 +39,14 @@ test("typing is saved automatically and counted in the story's unit", async ({ p
   await expect(editor(page)).toHaveAttribute("lang", "en");
   await expect(page.getByTestId("chapter-item")).toHaveCount(1);
   await expect(page.getByTestId("chapter-title")).toHaveValue("Chapter 1");
+  const assistantTab = page.getByTestId("tab-assist");
+  const checksTab = page.getByTestId("tab-checks");
+  await assistantTab.press("ArrowRight");
+  await expect(checksTab).toBeFocused();
+  await expect(checksTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#panel-checks")).toBeVisible();
+  await checksTab.press("ArrowLeft");
+  await expect(assistantTab).toHaveAttribute("aria-selected", "true");
 
   await editor(page).click();
   await page.keyboard.type("The ferry had no bell.");

@@ -166,9 +166,9 @@ test("a failed reply explains itself in the interface language and can be retrie
   // Translated from the error code, not the server's fallback text.
   await expect(failure).not.toContainText("fallback");
   const english = await failure.innerText();
-  await page.getByTestId("locale-select").selectOption("zh-CN");
+  await page.getByTestId("locale-option-zh-CN").click();
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await page.getByTestId("locale-select").selectOption("en");
+  await page.getByTestId("locale-option-en").click();
 
   await page.getByTestId("chat-retry").click();
   await expect(failure).toHaveCount(0);

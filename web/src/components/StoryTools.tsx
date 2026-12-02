@@ -160,6 +160,7 @@ export function StorySearch({ work }: { work: WorkSummary }) {
         type="search"
         value={query}
         placeholder={t("search.placeholder")}
+        aria-keyshortcuts="Control+K Meta+K"
         lang={work.language}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => event.key === "Escape" && setQuery("")}

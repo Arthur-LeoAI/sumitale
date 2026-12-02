@@ -38,8 +38,14 @@ test("interface language switches and is remembered", async ({ page }) => {
   const englishHeading = await page.getByTestId("hero-title").innerText();
   expect(englishHeading.trim()).not.toBe("");
 
-  await page.getByTestId("locale-select").selectOption("zh-CN");
+  const premise = page.getByTestId("premise-input");
+  await premise.fill("A mapmaker hears the sea through a sealed letter.");
+  await page.getByTestId("story-language-select").selectOption("en");
+  await page.getByTestId("locale-option-zh-CN").click();
   await expect(html).toHaveAttribute("lang", "zh-CN");
+  await expect(page.getByTestId("locale-option-zh-CN").getByRole("radio")).toBeChecked();
+  await expect(premise).toHaveValue("A mapmaker hears the sea through a sealed letter.");
+  await expect(page.getByTestId("story-language-select")).toHaveValue("en");
   await expect(page.getByTestId("brand-wordmark")).toHaveText(brand.name.default);
   await expect(page).toHaveTitle(brand.name.default);
   await expect(page.getByTestId("hero-title")).not.toHaveText(englishHeading);
@@ -49,8 +55,9 @@ test("interface language switches and is remembered", async ({ page }) => {
   await page.reload();
   await expect(html).toHaveAttribute("lang", "zh-CN");
 
-  await page.getByTestId("locale-select").selectOption("en");
+  await page.getByTestId("locale-option-zh-CN").getByRole("radio").press("ArrowLeft");
   await expect(html).toHaveAttribute("lang", "en");
+  await expect(page.getByTestId("locale-option-en").getByRole("radio")).toBeFocused();
   await expect(page.getByTestId("hero-title")).toHaveText(englishHeading);
 });
 
@@ -69,7 +76,7 @@ test("a choice made before the saved preferences arrive is not undone by them", 
   await page.goto("/app/");
   const html = page.locator("html");
   await expect(page.getByTestId("app-shell")).toBeVisible();
-  await page.getByTestId("locale-select").selectOption("zh-CN");
+  await page.getByTestId("locale-option-zh-CN").click();
   await page.getByTestId("theme-toggle").click();
   await expect(html).toHaveAttribute("lang", "zh-CN");
   await expect(html).toHaveAttribute("data-theme", "candle");
@@ -167,7 +174,7 @@ test("a Write story keeps its own language and opens in Write", async ({ page })
   // English interface, Chinese story.
   await page.getByTestId("story-language-select").selectOption("zh-CN");
   await page.getByTestId("premise-input").fill("守灯人收到未来寄来的求救信。");
-  await page.getByTestId("begin-button").click();
+  await page.getByTestId("premise-input").press("Control+Enter");
 
   // The open chapter is part of the address (?chapter=…).
   await expect(page).toHaveURL(/\/app\/works\/[^/]+\/write(\?|$)/);

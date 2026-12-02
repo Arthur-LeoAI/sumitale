@@ -192,6 +192,8 @@
     "empty": "用你自己的话讲讲这个故事。也可以在右边选一项，我先替你起草，由你决定留不留。",
     "composerLabel": "用你自己的话说",
     "composerPlaceholder": "不用写得多好，告诉我就行。",
+    "transcript": "对话消息",
+    "jumpToLatest": "回到最新消息",
     "send": "发送",
     "stop": "停止",
     "thinking": "正在思考…",

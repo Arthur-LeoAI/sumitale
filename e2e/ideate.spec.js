@@ -64,6 +64,69 @@ test("a conversation streams a reply and is still there after a reload", async (
   await expect(assistantReplies(page)).toHaveCount(2);
 });
 
+test("a long conversation scrolls inside the chat and keeps the reader's place", async ({ page, request }) => {
+  const workId = await newStory(request, { title: "Long conversation" });
+  const previousTurns = 24;
+  await page.route(`**/api/works/${workId}/chats`, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.chats[0].messages = Array.from({ length: previousTurns }, (_, index) => ({
+      id: `history-${index}`,
+      role: index % 2 ? "assistant" : "user",
+      content: `Earlier turn ${index + 1}\n${"The ferryman never tells the same version of the story twice. ".repeat(5)}`,
+      status: index % 2 ? "interrupted" : "complete",
+      createdAt: new Date().toISOString()
+    }));
+    await route.fulfill({ response, json: data });
+  });
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/messages/stream", async (route) => {
+    await held;
+    await route.continue();
+  });
+
+  await page.goto(`/app/works/${workId}/ideate`);
+  const viewport = page.getByTestId("conversation");
+  const composer = page.getByTestId("chat-composer");
+  const latest = page.getByTestId("chat-latest");
+  const distanceFromBottom = () => viewport.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
+
+  try {
+    await expect(page.getByTestId("chat-message")).toHaveCount(previousTurns);
+    await expect.poll(() => viewport.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(500);
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+    await expect(composer).toBeInViewport();
+    const documentHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+
+    await page.getByTestId("chat-input").fill("Tell me what happens after the ferry leaves.");
+    await page.getByTestId("chat-send").click();
+    await expect(page.getByTestId("chat-streaming")).toBeVisible();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+
+    await viewport.press("Control+Home");
+    await expect(latest).toBeVisible();
+    await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(0);
+    release();
+    await expect(assistantReplies(page)).toHaveCount(previousTurns / 2 + 1);
+    await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(0);
+    await expect(composer).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(documentHeight);
+
+    await latest.click();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+    await expect(viewport).toBeFocused();
+    await expect(latest).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => viewport.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(500);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  } finally {
+    release();
+  }
+});
+
 test("an AI draft is kept part by part, undone, and discarded", async ({ page, request }) => {
   const workId = await newStory(request, { title: "Drafts", premise: "A lighthouse keeper gets a letter from the future." });
   await page.goto(`/app/works/${workId}/ideate`);

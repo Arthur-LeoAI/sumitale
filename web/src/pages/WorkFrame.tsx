@@ -84,7 +84,7 @@ export default function WorkFrame() {
   const sections = loaded.state === "ready" ? orderedSections(loaded.work.focus) : orderedSections("shape");
 
   return (
-    <div className="frame" data-testid="work-frame" data-focus={loaded.state === "ready" ? loaded.work.focus : undefined}>
+    <div className={section === "ideate" ? "frame frame-ideate" : "frame"} data-testid="work-frame" data-focus={loaded.state === "ready" ? loaded.work.focus : undefined}>
       <a className="skip-link" href="#main">{t("app.skipToContent")}</a>
       <aside className="frame-side">
         <Wordmark size={26} />

@@ -195,6 +195,8 @@
     "empty": "Tell me about your story in your own words. Or choose something on the right and I will draft it for you to approve.",
     "composerLabel": "Say it your own way",
     "composerPlaceholder": "It does not need to be well written. Just tell me.",
+    "transcript": "Conversation messages",
+    "jumpToLatest": "Jump to latest",
     "send": "Send",
     "stop": "Stop",
     "thinking": "Thinking…",

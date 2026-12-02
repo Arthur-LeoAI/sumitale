@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText, type WorkSummary } from "../api";
 import {
@@ -18,6 +18,8 @@ import { CastCapture } from "../components/CastCapture";
 interface IdeateProps {
   work: WorkSummary;
 }
+
+const LATEST_THRESHOLD = 48;
 
 /** A reply that is still being written, or that failed before it was saved. */
 interface Pending {
@@ -121,7 +123,10 @@ export default function Ideate({ work }: IdeateProps) {
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const conversationRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const followLatest = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
 
   const chat = useMemo(() => chats?.find((item) => item.id === activeChatId) ?? chats?.[0] ?? null, [chats, activeChatId]);
   const streaming = pending?.state === "streaming";
@@ -151,9 +156,36 @@ export default function Ideate({ work }: IdeateProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [work.id]);
 
+  const updateFollow = useCallback((viewport: HTMLDivElement) => {
+    const distance = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    followLatest.current = distance <= LATEST_THRESHOLD;
+    setShowLatest(!followLatest.current);
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    followLatest.current = true;
+    const viewport = conversationRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    setShowLatest(false);
+  }, []);
+
+  // A newly opened conversation starts at its latest turn. Keep the reader's
+  // position through updates within the same conversation.
+  useLayoutEffect(jumpToLatest, [chat?.id, jumpToLatest]);
+
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "nearest" });
-  }, [pending?.text, chat?.messages.length, proposals.length]);
+    const viewport = conversationRef.current;
+    const transcript = transcriptRef.current;
+    if (!viewport || !transcript) return;
+    const observer = new ResizeObserver(() => {
+      // The inner wrapper grows with streamed replies and expanded draft cards.
+      if (followLatest.current) viewport.scrollTop = viewport.scrollHeight;
+      else updateFollow(viewport);
+    });
+    observer.observe(viewport);
+    observer.observe(transcript);
+    return () => observer.disconnect();
+  }, [updateFollow]);
 
   const patchChat = useCallback((chatId: string, change: (current: Chat) => Chat) => {
     setChats((current) => current?.map((item) => (item.id === chatId ? change(item) : item)) ?? current);
@@ -165,6 +197,7 @@ export default function Ideate({ work }: IdeateProps) {
     const chatId = chat.id;
     const controller = new AbortController();
     abortRef.current = controller;
+    jumpToLatest();
     setError("");
     setInput("");
     setPending({ chatId, userText: retryOf ? "" : content, userMessageId: retryOf, text: "", state: "streaming", error: "" });
@@ -349,74 +382,99 @@ export default function Ideate({ work }: IdeateProps) {
   return (
     <div className="ideate" data-testid="ideate">
       <section className="ideate-talk" aria-label={t("nav.ideate")}>
-        <header>
+        <header className="ideate-header">
           <div className="caps">{t("ideate.part")}</div>
           <h1 className="display page-title">{t("nav.ideate")}</h1>
           <p className="page-subtitle muted">{t("ideate.subtitle")}</p>
         </header>
-        <hr className="rule2" />
-
-        <div className="conversation" data-testid="conversation" aria-live="polite">
-          {chats === null ? <p className="muted">{t("app.loading")}</p> : null}
-          {isEmpty ? <p className="muted conversation-empty" data-testid="chat-empty">{t("ideate.empty")}</p> : null}
-          {looseProposals.map(renderDraft)}
-          {chat?.messages.map((message) => (
-            <div key={message.id} className="turn-group">
-              <div className={`turn turn-${message.role}`} data-testid="chat-message" data-role={message.role} data-status={message.status}>
-                <div className="caps">{message.role === "user" ? t("ideate.you") : t("ideate.editor")}</div>
-                <div className={message.role === "user" ? "card turn-body" : "turn-body"} lang={work.language} data-testid="chat-message-body">
-                  {message.content}
+        <div className="conversation-pane">
+          <div
+            ref={conversationRef}
+            className="conversation"
+            role="region"
+            tabIndex={0}
+            aria-label={t("ideate.transcript")}
+            onScroll={(event) => updateFollow(event.currentTarget)}
+            data-testid="conversation"
+          >
+            <div className="conversation-transcript" ref={transcriptRef} aria-live="polite">
+              {chats === null ? <p className="muted">{t("app.loading")}</p> : null}
+              {isEmpty ? <p className="muted conversation-empty" data-testid="chat-empty">{t("ideate.empty")}</p> : null}
+              {looseProposals.map(renderDraft)}
+              {chat?.messages.map((message) => (
+                <div key={message.id} className="turn-group">
+                  <div className={`turn turn-${message.role}`} data-testid="chat-message" data-role={message.role} data-status={message.status}>
+                    <div className="caps">{message.role === "user" ? t("ideate.you") : t("ideate.editor")}</div>
+                    <div className={message.role === "user" ? "card turn-body" : "turn-body"} lang={work.language} data-testid="chat-message-body">
+                      {message.content}
+                    </div>
+                    {message.status === "interrupted" ? <div className="muted turn-note">{t("ideate.interrupted")}</div> : null}
+                  </div>
+                  {proposalsAfter(message.id).map(renderDraft)}
+                  {chat && captureFrom?.id === message.id ? <CastCapture key={message.id} work={work} chatId={chat.id} messageId={message.id} /> : null}
                 </div>
-                {message.status === "interrupted" ? <div className="muted turn-note">{t("ideate.interrupted")}</div> : null}
-              </div>
-              {proposalsAfter(message.id).map(renderDraft)}
-              {chat && captureFrom?.id === message.id ? <CastCapture key={message.id} work={work} chatId={chat.id} messageId={message.id} /> : null}
+              ))}
+              {showPending && pending.userText ? (
+                <div className="turn turn-user" data-testid="chat-message" data-role="user" data-status="sending">
+                  <div className="caps">{t("ideate.you")}</div>
+                  <div className="card turn-body" lang={work.language}>{pending.userText}</div>
+                </div>
+              ) : null}
+              {showPending && pending.state === "streaming" ? (
+                <div className="turn turn-assistant" data-testid="chat-streaming">
+                  <div className="caps">{t("ideate.editor")}</div>
+                  <div className="turn-body" lang={work.language}>{pending.text || <span className="muted">{t("ideate.thinking")}</span>}</div>
+                </div>
+              ) : null}
+              {showPending && pending.state === "failed" ? (
+                <div className="notice chat-failure" role="alert" data-testid="chat-failure">
+                  <span>{pending.error}</span>
+                  <button type="button" className="btn" onClick={retry} data-testid="chat-retry">{t("ideate.retry")}</button>
+                </div>
+              ) : null}
             </div>
-          ))}
-          {showPending && pending.userText ? (
-            <div className="turn turn-user" data-testid="chat-message" data-role="user" data-status="sending">
-              <div className="caps">{t("ideate.you")}</div>
-              <div className="card turn-body" lang={work.language}>{pending.userText}</div>
-            </div>
+          </div>
+          {showLatest ? (
+            <button
+              type="button"
+              className="btn conversation-latest"
+              onClick={() => {
+                jumpToLatest();
+                conversationRef.current?.focus({ preventScroll: true });
+              }}
+              data-testid="chat-latest"
+            >
+              <span aria-hidden="true">↓</span>
+              {t("ideate.jumpToLatest")}
+            </button>
           ) : null}
-          {showPending && pending.state === "streaming" ? (
-            <div className="turn turn-assistant" data-testid="chat-streaming">
-              <div className="caps">{t("ideate.editor")}</div>
-              <div className="turn-body" lang={work.language}>{pending.text || <span className="muted">{t("ideate.thinking")}</span>}</div>
-            </div>
-          ) : null}
-          {showPending && pending.state === "failed" ? (
-            <div className="notice chat-failure" role="alert" data-testid="chat-failure">
-              <span>{pending.error}</span>
-              <button type="button" className="btn" onClick={retry} data-testid="chat-retry">{t("ideate.retry")}</button>
-            </div>
-          ) : null}
-          <div ref={endRef} />
         </div>
 
-        <form className="composer" onSubmit={submit} data-testid="chat-composer">
-          <label htmlFor="say" className="caps">{t("ideate.composerLabel")}</label>
-          <textarea
-            id="say"
-            className="field composer-input"
-            rows={2}
-            maxLength={20000}
-            value={input}
-            placeholder={t("ideate.composerPlaceholder")}
-            lang={work.language}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={composerKey}
-            data-testid="chat-input"
-          />
-          <div className="composer-actions">
-            {streaming ? (
-              <button type="button" className="btn" onClick={() => abortRef.current?.abort()} data-testid="chat-stop">{t("ideate.stop")}</button>
-            ) : (
-              <button type="submit" className="btn primary" disabled={!input.trim() || !chat || drafting !== null} data-testid="chat-send">{t("ideate.send")}</button>
-            )}
-          </div>
-        </form>
-        {error ? <p className="notice" role="alert" data-testid="ideate-error">{error}</p> : null}
+        <div className="conversation-footer">
+          <form className="composer" onSubmit={submit} data-testid="chat-composer">
+            <label htmlFor="say" className="visually-hidden">{t("ideate.composerLabel")}</label>
+            <textarea
+              id="say"
+              className="field composer-input"
+              rows={2}
+              maxLength={20000}
+              value={input}
+              placeholder={t("ideate.composerPlaceholder")}
+              lang={work.language}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={composerKey}
+              data-testid="chat-input"
+            />
+            <div className="composer-actions">
+              {streaming ? (
+                <button type="button" className="btn" onClick={() => abortRef.current?.abort()} data-testid="chat-stop">{t("ideate.stop")}</button>
+              ) : (
+                <button type="submit" className="btn primary" disabled={!input.trim() || !chat || drafting !== null} data-testid="chat-send">{t("ideate.send")}</button>
+              )}
+            </div>
+          </form>
+          {error ? <p className="notice" role="alert" data-testid="ideate-error">{error}</p> : null}
+        </div>
       </section>
 
       <aside className="ideate-side" aria-label={t("ideate.storySoFar")}>

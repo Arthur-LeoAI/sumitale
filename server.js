@@ -3131,17 +3131,17 @@ async function handleWorldApi(req, res, parts, db, work) {
   assertOwner(req.user, work);
   // GET /api/works/:id/world
   if (req.method === "GET") {
-    sendJson(res, 200, { world: storyWorld.normalizeWorld(work.world) });
+    sendJson(res, 200, { world: storyWorld.publicWorld(work) });
     return true;
   }
-  // PUT /api/works/:id/world { lines: { what?, here? }, baseRevision }
+  // PUT /api/works/:id/world { text, baseRevision }
   if (req.method === "PUT") {
     const body = await readBody(req, 16 * 1024);
     const world = storyWorld.updateWorld(work, body, nowIso());
     work.updatedAt = world.updatedAt;
     invalidateDependencies(work, { factIds: [WORLD_FACT_ID], reason: "世界设定变化" });
     await writeDb(db);
-    sendJson(res, 200, { world });
+    sendJson(res, 200, { world: storyWorld.publicWorld(work) });
     return true;
   }
   return false;

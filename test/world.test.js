@@ -62,6 +62,8 @@ test("the world in a sentence reaches the writing as a fact, in the story's lang
   assert.equal(facts("en", { what: "", here: "the tide is a law" })[0].value, "in which the tide is a law.");
   assert.equal(facts("zh-CN", { what: "海水淹没了旧日道路", here: "地图比黄金还值钱" })[0].value, "一个海水淹没了旧日道路的世界，在这里地图比黄金还值钱。");
   assert.deepEqual(facts("en", { what: " ", here: "" }), []);
+  assert.equal(facts("zh-CN", { text: "城市每天换一次位置。\n没有人记得昨天的路。" })[0].value, "城市每天换一次位置。\n没有人记得昨天的路。");
+  assert.deepEqual(facts("en", { what: "forgotten", here: "also forgotten", text: "" }), []);
 });
 
 test("HTTP: the world in a sentence is saved on the story, and a stale save is refused", async () => {
@@ -74,6 +76,15 @@ test("HTTP: the world in a sentence is saved on the story, and a stale save is r
   assert.equal(stale.status, 409);
   assert.equal(stale.body.error.code, "REVISION_CONFLICT");
   assert.equal((await call(`/api/works/${work.id}/world`)).body.world.here, "maps are worth more than gold");
+
+  const text = "Maps are illegal.\nA bell marks when the islands move.";
+  const freeForm = await call(`/api/works/${work.id}/world`, "PUT", { text, baseRevision: 1 });
+  assert.equal(freeForm.status, 200);
+  assert.equal(freeForm.body.world.revision, 2);
+  assert.equal((await call(`/api/works/${work.id}/world`)).body.world.text, text);
+  const obsolete = await call(`/api/works/${work.id}/world`, "PUT", { lines: { what: "old client" }, baseRevision: 2 });
+  assert.equal(obsolete.status, 409);
+  assert.equal((await call(`/api/works/${work.id}/world`)).body.world.text, text);
 });
 
 test("HTTP: places sit inside places, never inside themselves, and move up when their parent goes", async () => {

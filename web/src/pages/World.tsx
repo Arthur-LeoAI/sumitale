@@ -11,16 +11,15 @@ import { FactionsSection, PlacesSection } from "../components/WorldCards";
 // (type "rule"); every rule is a hard constraint for the AI's writing.
 
 interface WorldSentence {
-  what: string;
-  here: string;
+  text: string;
   revision: number;
 }
 
 const worldPath = (workId: string) => `/api/works/${encodeURIComponent(workId)}/world`;
 export const worldApi = {
   read: (workId: string) => request<{ world: WorldSentence }>(worldPath(workId)),
-  save: (workId: string, lines: { what: string; here: string }, baseRevision: number) =>
-    request<{ world: WorldSentence }>(worldPath(workId), { method: "PUT", body: JSON.stringify({ lines, baseRevision }) })
+  save: (workId: string, text: string, baseRevision: number) =>
+    request<{ world: WorldSentence }>(worldPath(workId), { method: "PUT", body: JSON.stringify({ text, baseRevision }) })
 };
 
 type Status = "idle" | "saving" | "saved" | "error" | "conflict";
@@ -30,28 +29,27 @@ type Stress = { state: "idle" } | { state: "asking" } | { state: "questions"; qu
 
 function Sentence({ workId, language }: { workId: string; language: string }) {
   const { t } = useTranslation();
-  const [lines, setLinesState] = useState({ what: "", here: "" });
+  const [text, setText] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
-  const linesRef = useRef(lines);
+  const textRef = useRef("");
   const revision = useRef(0);
   const sent = useRef("");
   const conflict = useRef(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
 
-  const setLines = (next: { what: string; here: string }) => {
-    linesRef.current = next;
-    setLinesState(next);
+  const updateText = (next: string) => {
+    textRef.current = next;
+    setText(next);
   };
 
   const load = useCallback(async () => {
     const { world } = await worldApi.read(workId);
     revision.current = world.revision;
     conflict.current = false;
-    const next = { what: world.what, here: world.here };
-    sent.current = JSON.stringify(next);
-    setLines(next);
+    sent.current = world.text;
+    updateText(world.text);
     setReady(true);
   }, [workId]);
 
@@ -65,13 +63,13 @@ function Sentence({ workId, language }: { workId: string; language: string }) {
 
   function save() {
     queue.current = queue.current.then(async () => {
-      const json = JSON.stringify(linesRef.current);
-      if (conflict.current || json === sent.current) return;
+      const draft = textRef.current;
+      if (conflict.current || draft === sent.current) return;
       setStatus("saving");
       try {
-        const { world } = await worldApi.save(workId, linesRef.current, revision.current);
+        const { world } = await worldApi.save(workId, draft, revision.current);
         revision.current = world.revision;
-        sent.current = json;
+        sent.current = world.text;
         setStatus("saved");
       } catch (cause) {
         conflict.current = cause instanceof ApiError && cause.code === "REVISION_CONFLICT";
@@ -100,13 +98,17 @@ function Sentence({ workId, language }: { workId: string; language: string }) {
         </span>
       </div>
       {ready ? (
-        <p className="world-sentence-line display">
-          <span>{t("world.sentence.before")}</span>
-          <input className="field world-blank" aria-label={t("world.sentence.whatLabel")} maxLength={500} lang={language} value={lines.what} placeholder={t("world.sentence.whatHint")} onChange={(change) => setLines({ ...linesRef.current, what: change.target.value })} onBlur={save} data-testid="world-what" />
-          <span>{t("world.sentence.middle")}</span>
-          <input className="field world-blank" aria-label={t("world.sentence.hereLabel")} maxLength={500} lang={language} value={lines.here} placeholder={t("world.sentence.hereHint")} onChange={(change) => setLines({ ...linesRef.current, here: change.target.value })} onBlur={save} data-testid="world-here" />
-          <span>{t("world.sentence.after")}</span>
-        </p>
+        <textarea
+          className="field world-sentence-input"
+          aria-labelledby="world-sentence-title"
+          lang={language}
+          rows={4}
+          maxLength={2000}
+          value={text}
+          onChange={(event) => updateText(event.target.value)}
+          onBlur={save}
+          data-testid="world-sentence-input"
+        />
       ) : null}
       {status === "error" || status === "conflict" ? (
         <div className="notice cast-error" role="alert" data-testid="world-error">

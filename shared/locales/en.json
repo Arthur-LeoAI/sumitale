@@ -951,14 +951,7 @@
     "part": "Part III",
     "subtitle": "What makes this world different from ours, and what it costs.",
     "sentence": {
-      "title": "The world in a sentence",
-      "before": "A world",
-      "middle": ", in which",
-      "after": ".",
-      "whatLabel": "What kind of world",
-      "whatHint": "where the sea has swallowed the old roads",
-      "hereLabel": "What is true here",
-      "hereHint": "a good map is worth more than gold"
+      "title": "The world in a sentence"
     },
     "rules": {
       "title": "Rules of the world",

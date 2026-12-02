@@ -1,6 +1,7 @@
 "use strict";
 const { appError } = require("./errors");
 const { describeCanon, normalizeCanonObjects } = require("./canon-model");
+const { normalizeWorld } = require("./world");
 
 // "Stress-test this rule" (plan 5.6). Two AI steps, neither saves anything:
 //   1. questionsRequest: two or three pointed "If that is true, why can't…?"
@@ -30,10 +31,13 @@ function ruleText(rule, english) {
 }
 
 function worldContext(work, rule, english) {
-  const world = work?.world && typeof work.world === "object" ? work.world : {};
-  const sentence = world.what || world.here
-    ? (english ? `The world: a world ${world.what || "…"}, in which ${world.here || "…"}.` : `世界：一个${world.what || "……"}的世界，在这里${world.here || "……"}。`)
-    : "";
+  const { text, what, here } = normalizeWorld(work?.world);
+  let description = text?.trim();
+  if (description === undefined && (what || here)) {
+    description = english
+      ? `a world ${what || "…"}, in which ${here || "…"}.`
+      : `一个${what || "……"}的世界，在这里${here || "……"}。`;
+  }
   const others = normalizeCanonObjects(work?.canon).entities
     .filter((entity) => entity.type === "rule" && entity.id !== rule.id)
     .map((entity) => `- ${entity.name}${entity.card.cost ? ` (${english ? "cost" : "代价"}: ${clean(entity.card.cost, 200)})` : ""}`)
@@ -41,7 +45,7 @@ function worldContext(work, rule, english) {
   return [
     `${english ? "Story" : "作品"}: ${work?.title || (english ? "Untitled story" : "未命名作品")}`,
     work?.premise ? `${english ? "Premise" : "梗概"}: ${work.premise}` : "",
-    sentence,
+    description ? (english ? `The world: ${description}` : `世界：${description}`) : "",
     others ? `${english ? "Other rules of this world" : "这个世界的其他规则"}:\n${others}` : ""
   ].filter(Boolean);
 }

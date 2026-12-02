@@ -2344,24 +2344,12 @@ button.story-chip:hover {
   flex-direction: column;
   gap: var(--space-3);
 }
-.world-sentence-line {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--text-xl);
-  line-height: 1.6;
-}
-.world-blank {
-  flex: 1 1 240px;
+.world-sentence-input {
+  width: 100%;
   min-width: 0;
-  font: inherit;
-  font-style: italic;
-  color: var(--color-accent);
-}
-.world-blank:lang(zh) {
-  font-style: normal;
+  padding: var(--space-3);
+  line-height: var(--line-latin);
+  resize: vertical;
 }
 .world-rules {
   display: flex;

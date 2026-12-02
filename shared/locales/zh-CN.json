@@ -936,14 +936,7 @@
     "part": "第三部分",
     "subtitle": "这个世界和我们的世界有什么不同，又要付出什么代价。",
     "sentence": {
-      "title": "一句话世界",
-      "before": "一个",
-      "middle": "的世界，在这里",
-      "after": "。",
-      "whatLabel": "怎样的世界",
-      "whatHint": "海水淹没了旧日道路",
-      "hereLabel": "这里有什么不同",
-      "hereHint": "一张好地图比黄金还值钱"
+      "title": "一句话世界"
     },
     "rules": {
       "title": "世界规则",

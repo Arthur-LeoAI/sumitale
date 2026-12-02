@@ -28,18 +28,34 @@ async function story(request) {
   return (await created.json()).work;
 }
 
-test("the world in a sentence is saved on leaving a blank, and kept", async ({ page, request }) => {
+test("the world description has a blank free-text field and saves multiple lines", async ({ page, request }) => {
   const work = await story(request);
+  const description = "The sea swallowed the old roads.\nA good map is worth more than gold.";
   await page.goto(`/app/works/${work.id}/world`);
-  await page.getByTestId("world-what").fill("where the sea has swallowed the old roads");
-  await page.getByTestId("world-here").click();
+  const field = page.getByTestId("world-sentence-input");
+  await expect(field).toHaveValue("");
+  expect(await field.getAttribute("placeholder")).toBeNull();
+  await field.fill(description);
+  await field.blur();
   await expect(page.getByTestId("world-status")).toHaveAttribute("data-status", "saved");
-  await page.getByTestId("world-here").fill("a good map is worth more than gold");
-  await page.getByTestId("world-what").click();
-  await expect.poll(async () => (await (await request.get(`/api/works/${work.id}/world`)).json()).world.here).toBe("a good map is worth more than gold");
   await page.reload();
-  await expect(page.getByTestId("world-what")).toHaveValue("where the sea has swallowed the old roads");
-  await expect(page.getByTestId("world-here")).toHaveValue("a good map is worth more than gold");
+  await expect(field).toHaveValue(description);
+});
+
+test("an older world sentence opens in the free-text field and can be cleared", async ({ page, request }) => {
+  const work = await story(request);
+  const saved = await request.put(`/api/works/${work.id}/world`, {
+    data: { lines: { what: "where all roads lead to the sea", here: "maps are forbidden" }, baseRevision: 0 }
+  });
+  expect(saved.ok()).toBeTruthy();
+  await page.goto(`/app/works/${work.id}/world`);
+  const field = page.getByTestId("world-sentence-input");
+  await expect(field).toHaveValue("A world where all roads lead to the sea, in which maps are forbidden.");
+  await field.clear();
+  await field.blur();
+  await expect(page.getByTestId("world-status")).toHaveAttribute("data-status", "saved");
+  await page.reload();
+  await expect(field).toHaveValue("");
 });
 
 test("a rule has three questions, becomes a hard world rule, and can be changed and deleted", async ({ page, request }) => {

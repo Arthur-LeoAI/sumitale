@@ -47,6 +47,11 @@ test("the questions are asked about one rule, with its world, the other rules an
   const english = stress.questionsRequest(story("en"), "names");
   assert.ok(english.prompt.includes("Rule: Speaking someone's true name gives power over them\nCost or limit: The speaker forgets a memory of their own\nExceptions: (none yet)"));
   assert.ok(english.prompt.includes("The world: a world where the sea has swallowed the old roads, in which a good map is worth more than gold."));
+  const freeForm = story("en");
+  freeForm.world.text = "Maps are forbidden.\nThe city moves every night.";
+  const freeFormPrompt = stress.questionsRequest(freeForm, "names").prompt;
+  assert.ok(freeFormPrompt.includes(`The world: ${freeForm.world.text}`));
+  assert.ok(!freeFormPrompt.includes("where the sea has swallowed the old roads"));
   assert.ok(english.prompt.includes("- The tide never turns at night"));
   assert.ok(english.prompt.includes("Mira: A mapmaker"));
   assert.match(english.prompt, /If that is true, why can't/);

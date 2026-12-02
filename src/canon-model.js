@@ -1,4 +1,5 @@
 "use strict";
+const { publicWorld } = require("./world");
 
 // Data model v6: the structured story objects that live in `work.canon`
 // beside the low-level facts.
@@ -304,7 +305,6 @@ const PROMPT_LABELS = Object.freeze({
     inside: "Part of",
     world: "The world",
     untilChapter: (number) => `(until chapter ${number})`,
-    worldSentence: (what, here) => [what && `A world ${what}`, here && `in which ${here}`].filter(Boolean).join(", ") + ".",
     tension: "Tension",
     time: "When",
     participants: "Who",
@@ -324,7 +324,6 @@ const PROMPT_LABELS = Object.freeze({
     inside: "位于",
     world: "世界",
     untilChapter: (number) => `（持续到第 ${number} 章）`,
-    worldSentence: (what, here) => [what && `一个${what}的世界`, here && `在这里${here}`].filter(Boolean).join("，") + "。",
     tension: "张力",
     time: "时间",
     participants: "人物",
@@ -477,19 +476,18 @@ function deriveCanonFacts(work) {
   }
 
   // The world in a sentence (World page): what makes this world different.
-  const world = work?.world && typeof work.world === "object" ? work.world : {};
-  const what = typeof world.what === "string" ? world.what.trim() : "";
-  const here = typeof world.here === "string" ? world.here.trim() : "";
-  if (what || here) {
+  const world = publicWorld(work);
+  const description = world.text.trim();
+  if (description) {
     facts.push({
       ...base,
       id: WORLD_FACT_ID,
       category: "world_rule",
       subjectId: "",
       predicate: labels.world,
-      value: labels.worldSentence(what, here).slice(0, 4000),
+      value: description,
       strength: "soft",
-      sourceRevision: Number.isInteger(world.revision) ? world.revision : 0,
+      sourceRevision: world.revision,
       derivedFrom: { kind: "world", id: "sentence" }
     });
   }

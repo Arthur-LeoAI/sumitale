@@ -172,6 +172,27 @@ test("Write has no sideways scroll on a phone", async ({ page, request }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 
+test("an empty chapter can generate from saved story setup without a scene instruction", async ({ page, request }) => {
+  const workId = await newStory(request, { language: "zh-CN", title: "雾港", premise: "守灯人收到一封无名来信。" });
+  const rule = await request.post(`/api/works/${workId}/canon/entities`, { data: { type: "rule", name: "雾里不能点白灯" } });
+  expect(rule.ok()).toBeTruthy();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/app/works/${workId}/write`);
+  const action = page.getByTestId("write-generate");
+  await expect(action).toBeEnabled();
+  await page.getByTestId("tab-brief").click();
+  const task = page.waitForRequest(req => req.url().endsWith("/api/tasks") && req.method() === "POST");
+  await action.click();
+  expect((await task).postDataJSON()).toMatchObject({ mode: "continue", instruction: "", range: { index: 0, length: 0 } });
+  await expect(page.getByTestId("tab-assist")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("assist-result")).toBeVisible({ timeout: 15000 });
+  const saved = await storedWork(request, workId);
+  expect(saved.chapters[0].content).toBe("");
+  expect(saved.generationRecords.at(-1).context.canonFactIds).toContain(`derived:entity:${(await rule.json()).item.id}`);
+  await page.getByTestId("assist-accept").click();
+  await expect.poll(async () => (await storedWork(request, workId)).chapters[0].content.length).toBeGreaterThan(0);
+});
+
 test("the assistant continues the chapter and the text is added only on request", async ({ page, request }) => {
   const workId = await newStory(request, { language: "zh-CN", title: "雾港" });
   await page.goto(`/app/works/${workId}/write`);

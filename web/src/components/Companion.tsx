@@ -1,6 +1,7 @@
 import { ThreeWays } from "./ThreeWays";
 import { StylePicker } from "./StylePicker";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
 import {
@@ -32,13 +33,14 @@ interface Run {
   selected: Set<string>;
 }
 
-function Assistant({ context, onReviewQueued }: { context: WriteContext; onReviewQueued: (task: Task) => void }) {
+function Assistant({ context, onReviewQueued, openPanel }: { context: WriteContext; onReviewQueued: (task: Task) => void; openPanel: () => void }) {
   const { t } = useTranslation();
   const { work, chapter } = context;
   // Telling a scene plainly is the main way in (plan 5.9 A); the rest are in the list.
   const [mode, setMode] = useState<WriteMode>("scene");
   const [instruction, setInstruction] = useState("");
   const [task, setTask] = useState<Task | null>(null);
+  const [generating, setGenerating] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,31 +52,29 @@ function Assistant({ context, onReviewQueued }: { context: WriteContext; onRevie
     setRun(null);
     setError("");
     setNotice("");
+    return () => abortRef.current?.abort();
   }, [chapter.id]);
-  useEffect(() => () => abortRef.current?.abort(), []);
 
-  const generating = task !== null;
-
-  async function generate() {
+  async function generate(requestedMode: WriteMode = mode, requestedInstruction = instruction) {
     const editor = context.getEditor();
-    if (!editor || generating) return;
+    if (!editor || abortRef.current || busy || context.busy) return;
     const selection = editor.selection();
     const end = Math.max(0, editor.length() - 1);
-    const needsSelection = NEEDS_SELECTION.includes(mode);
+    const needsSelection = NEEDS_SELECTION.includes(requestedMode);
     if (needsSelection && (!selection || selection.length === 0)) {
       setError(t("assist.selectFirst"));
       return;
     }
-    const account = instruction.trim();
-    if (mode === "scene" && !account) {
+    const account = requestedInstruction.trim();
+    if (requestedMode === "scene" && !account) {
       setError(t("errors.PLAIN_ACCOUNT_REQUIRED"));
       return;
     }
     // "Continue" always adds at the end; a scene goes in at the cursor (after
     // any selection, which it leaves alone); the others work on the selection.
-    const range: Range = mode === "continue"
+    const range: Range = requestedMode === "continue"
       ? { index: end, length: 0 }
-      : mode === "scene"
+      : requestedMode === "scene"
         ? { index: selection ? selection.index + selection.length : end, length: 0 }
         : selection && selection.length ? selection : { index: selection?.index ?? end, length: 0 };
     const selectedText = range.length ? editor.textIn(range) : "";
@@ -83,25 +83,33 @@ function Assistant({ context, onReviewQueued }: { context: WriteContext; onRevie
     setRun(null);
     const controller = new AbortController();
     abortRef.current = controller;
+    setGenerating(true);
     try {
       await context.flush();
+      controller.signal.throwIfAborted();
       const current = context.currentChapter();
       const { task: started } = await assistApi.start({
         workId: work.id,
         chapterId: current.id,
         baseRevision: current.revision,
-        mode,
+        mode: requestedMode,
         instruction: account,
         selectedText,
         range
       });
+      if (controller.signal.aborted) {
+        void assistApi.cancel(started.id).catch(() => undefined);
+        return;
+      }
       setTask(started);
       const result = await followTask(started, setTask, controller.signal);
+      controller.signal.throwIfAborted();
       const hunks = result.generation.hunks ?? [];
-      setRun({ baseRevision: current.revision, chapterId: current.id, mode, instruction: account, result, selected: new Set(hunks.map((hunk) => hunk.id)) });
+      setRun({ baseRevision: current.revision, chapterId: current.id, mode: requestedMode, instruction: account, result, selected: new Set(hunks.map((hunk) => hunk.id)) });
     } catch (cause) {
-      setError(errorText(t, cause));
+      if (!controller.signal.aborted) setError(errorText(t, cause));
     } finally {
+      setGenerating(false);
       setTask(null);
       if (abortRef.current === controller) abortRef.current = null;
     }
@@ -155,6 +163,19 @@ function Assistant({ context, onReviewQueued }: { context: WriteContext; onRevie
 
   return (
     <div className="assist" data-testid="assistant">
+      {context.generationActions && createPortal(
+        <button
+          type="button"
+          className="btn primary"
+          data-testid="write-generate"
+          disabled={generating || context.busy || busy}
+          aria-busy={generating}
+          onClick={() => { openPanel(); void generate("continue", ""); }}
+        >
+          {generating ? t("assist.status.generating") : t(context.hasManuscript ? "write.generateNext" : "write.generateOpening")}
+        </button>,
+        context.generationActions
+      )}
       <StylePicker workId={work.id} language={work.language} />
       <label className="caps" htmlFor="assist-mode">{t("assist.what")}</label>
       <select id="assist-mode" className="field" value={mode} onChange={(event) => setMode(event.target.value as WriteMode)} disabled={generating} data-testid="assist-mode">
@@ -246,7 +267,7 @@ function Assistant({ context, onReviewQueued }: { context: WriteContext; onRevie
             >
               {openHard ? t("assist.blocked") : t("assist.accept")}
             </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void generate()} data-testid="assist-regenerate">{t("assist.again")}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void generate(run.mode, run.instruction)} data-testid="assist-regenerate">{t("assist.again")}</button>
             <button type="button" className="btn quiet" disabled={busy} onClick={() => setRun(null)} data-testid="assist-discard">{t("draft.discard")}</button>
           </div>
           {run.mode === "scene" ? <p className="muted assist-hint" data-testid="assist-faithful">{t("assist.sceneFaithful")}</p> : null}
@@ -347,6 +368,7 @@ export default function Companion({ context }: { context: WriteContext }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("assist");
   const [checksKey, setChecksKey] = useState(0);
+  const assistantPanel = useRef<HTMLDivElement | null>(null);
   const reviewAbort = useRef<AbortController | null>(null);
   useEffect(() => () => reviewAbort.current?.abort(), []);
 
@@ -401,8 +423,11 @@ export default function Companion({ context }: { context: WriteContext }) {
         {tab === "brief" && <BriefPanel context={context} />}
       </div>
       {/* Keep the assistant and checks mounted while generation is in progress. */}
-      <div role="tabpanel" id="panel-assist" aria-labelledby="tab-assist" hidden={tab !== "assist"}>
-        <Assistant context={context} onReviewQueued={followReview} />
+      <div ref={assistantPanel} role="tabpanel" id="panel-assist" aria-labelledby="tab-assist" tabIndex={-1} hidden={tab !== "assist"}>
+        <Assistant context={context} onReviewQueued={followReview} openPanel={() => {
+          setTab("assist");
+          requestAnimationFrame(() => assistantPanel.current?.focus());
+        }} />
       </div>
       <div role="tabpanel" id="panel-checks" aria-labelledby="tab-checks" hidden={tab !== "checks"}>
         <Checks context={context} refreshKey={checksKey} />

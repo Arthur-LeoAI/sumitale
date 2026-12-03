@@ -277,6 +277,8 @@
     "chapterNumber": "Chapter {{number}}",
     "chapterTitle": "Chapter title",
     "placeholder": "Begin here…",
+    "generateOpening": "Draft from story setup",
+    "generateNext": "Continue from story setup",
     "moveUp": "Move “{{title}}” up",
     "moveDown": "Move “{{title}}” down",
     "deleteChapter": "Move “{{title}}” to the trash",

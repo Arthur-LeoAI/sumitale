@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { buildAiPrompt, buildImagePrompt, buildStoryBiblePrompt } = require("../server");
+const { selectTemporalFacts } = require("../src/temporal");
 
 const work = {
   title: "超神学院之我是葛小伦",
@@ -33,6 +34,26 @@ test("AI 写作提示词每次注入设定库、当前章纲和连续性提醒",
     assert.match(prompt, new RegExp(fragment));
   }
   assert.match(prompt, /只输出小说正文/);
+});
+
+test("a blank chapter uses the saved spine, chapter card and hard constraints without an instruction", () => {
+  const canonFacts = selectTemporalFacts([
+    { category: "world_rule", predicate: "港口法则", value: "白钟不能鸣响", strength: "hard" }
+  ], { readerOrder: 0 });
+  const prompt = buildAiPrompt({
+    mode: "continue",
+    work: { premise: "阿岚在雾港寻找失踪的弟弟。", spine: { oneDay: "货船带回弟弟的信", finally: "阿岚解开潮汐密码" } },
+    chapter: {
+      title: "第一章",
+      planning: { goal: "阿岚在北门拆信", conflict: "哨兵检查货物", hook: "纸上出现蓝色指纹" },
+      scenes: [{ title: "北门", status: "planned", must: "铜钥匙", mustNot: "打开禁室" }]
+    },
+    continuityContext: { canonFacts, chapterMemories: [] }
+  });
+  for (const fragment of ["货船带回弟弟的信", "阿岚解开潮汐密码", "阿岚在北门拆信", "哨兵检查货物", "纸上出现蓝色指纹", "必须出现：铜钥匙", "不得出现：打开禁室", "[hard] 港口法则：白钟不能鸣响", "当前章节为空时"]) {
+    assert.ok(prompt.includes(fragment), fragment);
+  }
+  assert.equal(canonFacts[0].temporalUncertain, false);
 });
 
 test("设定库和封面提示词保留题材、主线与章节推进信息", () => {

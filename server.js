@@ -4727,6 +4727,34 @@ function getModeInstruction(mode) {
   return modes[mode] || modes.custom;
 }
 
+function writingPlanText(work, chapter) {
+  const spine = plotSpine.normalizeSpine(work.spine);
+  const spineLabels = ["起点", "日常", "转折", "后果", "高潮", "结局"];
+  const beats = plotSpine.SPINE_LINES.flatMap((key, index) => {
+    const lines = key === "because" ? spine.because : [spine[key]];
+    return lines.filter(Boolean).map((line) => `- ${spineLabels[index]}：${line}`);
+  });
+  const plan = normalizeChapterPlanning(chapter.planning);
+  const fields = { goal: "目标", scene: "场景", characters: "人物", conflict: "冲突", hook: "结尾钩子" };
+  const card = Object.entries(fields)
+    .filter(([key]) => plan[key])
+    .map(([key, label]) => `- ${label}：${limitText(plan[key], 1200)}`);
+  const sceneFields = { participants: "人物", location: "地点", timeLabel: "时间", goal: "目标", conflict: "冲突", must: "必须出现", mustNot: "不得出现", ending: "收束" };
+  const scenes = (Array.isArray(chapter.scenes) ? chapter.scenes : [])
+    .filter((scene) => !scene.needsRelocation)
+    .map((scene, index) => {
+      const detail = Object.entries(sceneFields)
+        .filter(([key]) => scene[key])
+        .map(([key, label]) => `${label}：${limitText(scene[key], 500)}`);
+      return `- ${index + 1}. ${scene.title}（${scene.status}）${detail.length ? ` | ${detail.join(" | ")}` : ""}`;
+    });
+  return [
+    ...(beats.length ? ["全书故事骨架（按顺序推进，后续转折不应在本章提前揭示）：", ...beats, ""] : []),
+    ...(card.length ? ["本章章卡（以作者保存的本章章卡为准）：", ...card, ""] : []),
+    ...(scenes.length ? ["本章场景卡（按正文进度使用，避免重写已经写过的场景）：", limitText(scenes.join("\n"), 10000), ""] : [])
+  ];
+}
+
 function buildAiPrompt(body) {
   const work = body.work || {};
   const chapter = body.chapter || {};
@@ -4780,6 +4808,7 @@ function buildAiPrompt(body) {
     structuredContinuity,
     ...(rewriteIssues.length ? ["", "上一版必须修复的问题：", ...rewriteIssues.map((item) => `- ${item.message}`)] : []),
     "",
+    ...writingPlanText(work, chapter),
     "当前应推进的章节规划：",
     chapterPlanMatch || "未匹配到具体章纲。请按当前章节标题和作品主线合理推进，不要改写主线方向。",
     "",
@@ -4804,6 +4833,7 @@ function buildAiPrompt(body) {
       "- 本次生成开始前，必须重新阅读并遵守上方的设定库摘要、世界观、人物设定、故事大纲、章节规划和连续性提醒；不得只依赖上一轮对话记忆。",
       "- 右侧工具栏生成内容必须参考设定库，尤其要使用世界观、人物设定、势力/组织、主线冲突、章节规划和连续性提醒。",
       "- 当前章节为空时，不要说“可以怎么写”，要直接写本章开场正文。",
+      "- 用本章章卡与场景安排推进本章，遵守其中必须出现和不得出现的内容。全书骨架只用于保持主线，不提前写后续章节的事件。",
       "- 如果作者要求写第一章、写开头、写战斗或写某个场景，直接按要求写小说正文，不要只分析。",
       "- 续写、扩写、按指令写正文时，默认生成约1800到2200个中文字符；如果作者另有字数要求，以作者要求为准。",
       "- 正文要写足场景推进、动作、对话、心理和结尾钩子，不要用提纲式短段落凑数。"

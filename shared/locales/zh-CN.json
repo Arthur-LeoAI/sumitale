@@ -272,6 +272,8 @@
     "chapterNumber": "第 {{number}} 章",
     "chapterTitle": "章节标题",
     "placeholder": "从这里开始写……",
+    "generateOpening": "按设定开始生成",
+    "generateNext": "按设定续写",
     "moveUp": "将「{{title}}」上移",
     "moveDown": "将「{{title}}」下移",
     "deleteChapter": "将「{{title}}」移到回收站",

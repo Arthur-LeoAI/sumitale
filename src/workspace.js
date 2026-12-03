@@ -56,8 +56,10 @@ function bumpVersions(previous, next) {
 // Moves the revisions of one story by comparing it with its stored version.
 function bumpWorkVersions(old, work) {
     const structure = w => ({ title: w.title, premise: w.premise, genre: w.genre, notes: w.notes, volumes: w.volumes, prefs: w.writingPreferences, target: w.targetCharacters, chapters: w.chapters.map(c => ({ id: c.id, title: c.title, volumeId: c.volumeId, scenes: c.scenes })) });
+    const writingConstraints = w => [w.canon, w.storyBible, w.world, w.spine, w.writingPreferences,
+      w.chapters.map(c => [c.id, c.planning, c.scenes, c.briefExcluded])];
     work.structureRevision = (old.structureRevision || 1) + (same(structure(old), structure(work)) ? 0 : 1);
-    work.canonRevision = (old.canonRevision || 1) + (same([old.canon, old.storyBible], [work.canon, work.storyBible]) ? 0 : 1);
+    work.canonRevision = (old.canonRevision || 1) + (same(writingConstraints(old), writingConstraints(work)) ? 0 : 1);
     for (const chapter of work.chapters) {
       const before = old.chapters.find(c => c.id === chapter.id);
       if (!before) continue;

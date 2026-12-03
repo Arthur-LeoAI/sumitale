@@ -33,13 +33,18 @@ function selectTemporalFacts(facts = [], { storyTime = null, readerOrder = null,
     if (time !== null && ((fact.storyFrom !== null && time < fact.storyFrom) || (fact.storyUntil !== null && time >= fact.storyUntil))) return false;
     if (fact.status === "superseded" && (time === null || fact.storyFrom === null || fact.storyUntil === null)) return false;
     return !fact.status || ["active", "resolved", "superseded"].includes(fact.status);
-  }).map((fact) => ({
-    ...fact,
+  }).map((fact) => {
+    const standingRule = fact.category === "world_rule" && fact.strength === "hard"
+      && fact.scope === "truth" && fact.storyFrom === null && fact.storyUntil === null;
     // Unknown placement and a character's beliefs are evidence to confirm,
-    // never an unconditional world-state constraint.
-    temporalUncertain: time === null || fact.storyFrom === null,
-    strength: (time === null || fact.storyFrom === null || fact.scope === "belief") ? "soft" : fact.strength
-  }));
+    // while an unconditional world rule applies at every point in the story.
+    const temporalUncertain = !standingRule && (time === null || fact.storyFrom === null);
+    return {
+      ...fact,
+      temporalUncertain,
+      strength: temporalUncertain || fact.scope === "belief" ? "soft" : fact.strength
+    };
+  });
 }
 
 function referencedIds(context = {}, kind) {

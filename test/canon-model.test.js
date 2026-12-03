@@ -196,10 +196,9 @@ test("derived facts obey story time and reader order like any other fact", () =>
   assert.ok(late.includes("derived:event:e1"));
   assert.ok(late.includes("derived:setup:s1"));
 
-  // Without a place in story time nothing derived may block as a hard fact.
+  // An unconditional rule stays hard. Unplaced events and relationships do not.
   const unplaced = selectTemporalFacts(facts, { readerOrder: 2 }).filter((fact) => isDerivedFactId(fact.id));
-  assert.ok(unplaced.length > 0);
-  assert.ok(unplaced.every((fact) => fact.strength === "soft"));
+  assert.deepEqual(unplaced.filter((fact) => fact.strength === "hard").map((fact) => fact.id), ["derived:entity:naming"]);
 });
 
 test("dependents: a renamed entity reaches the facts that spell its name, and nothing else", () => {

@@ -26,6 +26,8 @@ export interface WriteContext {
   /** Re-reads the story from the server and shows the given chapter text. */
   reload: () => Promise<void>;
   busy: boolean;
+  generationActions: HTMLSpanElement | null;
+  hasManuscript: boolean;
 }
 
 interface WriteProps {
@@ -55,6 +57,7 @@ export default function Write({ summary, companion }: WriteProps) {
   const [length, setLength] = useState(0);
   const [contentKey, setContentKey] = useState("");
   const [focus, setFocus] = useState(false);
+  const [generationActions, setGenerationActions] = useState<HTMLSpanElement | null>(null);
   const [trash, setTrash] = useState<Chapter[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -366,9 +369,12 @@ export default function Write({ summary, companion }: WriteProps) {
             {" · "}
             <span data-testid="chapter-length" data-count={length}>{t(`home.length.${unit}`, { count: length, formatted: formatCount(length, locale) })}</span>
           </span>
-          <button type="button" className="btn quiet" aria-pressed={focus} onClick={() => setFocus(!focus)} data-testid="focus-toggle">
-            {focus ? t("write.exitFocus") : t("write.focus")}
-          </button>
+          <div className="write-bar-actions">
+            <span ref={setGenerationActions} hidden={focus} />
+            <button type="button" className="btn quiet" aria-pressed={focus} onClick={() => setFocus(!focus)} data-testid="focus-toggle">
+              {focus ? t("write.exitFocus") : t("write.focus")}
+            </button>
+          </div>
         </div>
 
         {saveState === "conflict" || saveState === "error" ? (
@@ -432,7 +438,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
       {chapter && companion ? (
         <aside className="write-companion" aria-label={t("write.companion")}>
-          {companion({ work, chapter, getEditor: () => editorRef.current, currentChapter: () => workRef.current?.chapters.find((item) => item.id === chapter.id) ?? chapter, currentWork: () => workRef.current ?? work, flush, reload: () => load(chapter.id).then(() => undefined), busy })}
+          {companion({ work, chapter, getEditor: () => editorRef.current, currentChapter: () => workRef.current?.chapters.find((item) => item.id === chapter.id) ?? chapter, currentWork: () => workRef.current ?? work, flush, reload: () => load(chapter.id).then(() => undefined), busy, generationActions, hasManuscript: length > 0 })}
         </aside>
       ) : null}
     </div>

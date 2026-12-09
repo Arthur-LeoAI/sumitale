@@ -38,8 +38,11 @@ function WorkCard({ work }: { work: WorkSummary }) {
     ? t(`home.length.${wordUnit}`, { count: wordCount, formatted: formatCount(wordCount, locale) })
     : t("home.noText");
   const section = defaultSection(work.focus);
-  const continueLabel = work.focus === "write" && work.lastEditedChapter
-    ? t("home.continueChapter", { number: work.lastEditedChapter.number })
+  const resumeChapter = work.focus === "write" ? work.lastEditedChapter : null;
+  const path = workPath(work.id, section);
+  const continuePath = resumeChapter ? `${path}?chapter=${encodeURIComponent(resumeChapter.id)}` : path;
+  const continueLabel = resumeChapter
+    ? t("home.continueChapter", { number: resumeChapter.number })
     : t("home.continueShaping");
   const status = t(`home.status.${work.focus}`);
 
@@ -56,7 +59,7 @@ function WorkCard({ work }: { work: WorkSummary }) {
         <h3 className="display work-title" lang={work.language} data-testid="work-title">{work.title}</h3>
         <div className="muted" data-testid="work-stats">{t("home.chapters", { count: chapterCount })} · {length}</div>
         <div className="muted work-edited">{t("home.edited", { when: formatRelativeTime(work.updatedAt, locale) })}</div>
-        <Link className="work-continue" to={workPath(work.id, section)} data-testid="work-continue">{continueLabel}</Link>
+        <Link className="work-continue" to={continuePath} data-testid="work-continue">{continueLabel}</Link>
       </div>
     </article>
   );

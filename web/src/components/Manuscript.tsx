@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import Quill from "quill";
 import "quill/dist/quill.core.css";
 import type { RichContent } from "../writeApi";
@@ -24,6 +24,7 @@ interface ManuscriptProps {
   initial: RichContent;
   contentKey: string;
   language: string;
+  readOnly: boolean;
   placeholder: string;
   label: string;
   onChange: () => void;
@@ -34,7 +35,7 @@ const FORMATS = ["bold", "italic", "link", "header", "blockquote", "list"];
 
 /** The chapter text: a Quill editor with keyboard formatting and no toolbar, as in the mockup. */
 const Manuscript = forwardRef<ManuscriptHandle, ManuscriptProps>(function Manuscript(
-  { initial, contentKey, language, placeholder, label, onChange },
+  { initial, contentKey, language, readOnly, placeholder, label, onChange },
   ref
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -88,6 +89,10 @@ const Manuscript = forwardRef<ManuscriptHandle, ManuscriptProps>(function Manusc
     root.setAttribute("data-testid", "manuscript-editor");
   }, [language, label, placeholder]);
 
+  useLayoutEffect(() => {
+    quillRef.current?.enable(!readOnly);
+  }, [readOnly]);
+
   useImperativeHandle(ref, () => ({
     contents: () => ({ version: 1, ops: (quillRef.current?.getContents().ops ?? []) as RichContent["ops"] }),
     text: () => quillRef.current?.getText() ?? "",
@@ -98,7 +103,7 @@ const Manuscript = forwardRef<ManuscriptHandle, ManuscriptProps>(function Manusc
     root: () => quillRef.current?.root ?? null,
     replace: (range, text) => {
       const quill = quillRef.current;
-      if (!quill) return;
+      if (!quill?.isEnabled()) return;
       quill.deleteText(range.index, range.length, "user");
       quill.insertText(range.index, text, "user");
       quill.setSelection(range.index, text.length, "user");

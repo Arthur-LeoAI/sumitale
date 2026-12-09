@@ -125,11 +125,13 @@ function Assistant({ context, onReviewQueued, openPanel }: { context: WriteConte
     setBusy(true);
     setError("");
     try {
-      const merged = await assistApi.merge(work.id, run.chapterId, run.result.generation.id, run.baseRevision, [...run.selected]);
-      setRun(null);
-      await context.reload();
-      setNotice(t("assist.accepted"));
-      if (merged.reviewTask) onReviewQueued(merged.reviewTask);
+      await context.withLockedManuscript(async () => {
+        const merged = await assistApi.merge(work.id, run.chapterId, run.result.generation.id, run.baseRevision, [...run.selected]);
+        setRun(null);
+        await context.reload();
+        setNotice(t("assist.accepted"));
+        if (merged.reviewTask) onReviewQueued(merged.reviewTask);
+      });
     } catch (cause) {
       setError(errorText(t, cause));
     } finally {
@@ -205,7 +207,7 @@ function Assistant({ context, onReviewQueued, openPanel }: { context: WriteConte
       </div>
       {error ? <p className="notice" role="alert" data-testid="assist-error">{error}</p> : null}
       {notice ? <p className="assist-done" role="status" data-testid="assist-notice">{notice}</p> : null}
-      <ThreeWays workId={work.id} language={work.language} getEditor={context.getEditor} disabled={generating || context.busy} />
+      <ThreeWays key={chapter.id} workId={work.id} language={work.language} getEditor={context.getEditor} disabled={generating || context.busy} />
 
       {run ? (
         <section className="card assist-result" data-testid="assist-result" data-can-accept={run.result.canAccept} data-rewrites={run.result.generation.rewriteCount}>

@@ -196,6 +196,8 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
     }
     if (p.length === 5 && req.method === "PATCH") {
       const body = await readBody(req);
+      // Lock the whole editable chapter, including old requests that send both
+      // title and text. Chapter ordering uses the work's structure revision.
       return result(res, await service.mutate(work.id, chapter.id, body.baseRevision, async (w, c) => {
         const before = c.richContent;
         if (body.richContent || body.content !== undefined) {

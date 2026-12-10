@@ -2,6 +2,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { createId, nowIso } = require("./domain");
 const { appError } = require("./errors");
 const { normalizeRichContent, plainTextToRichContent, richContentToMarkdown } = require("./studio");
@@ -63,9 +64,12 @@ function bumpWorkVersions(old, work) {
     for (const chapter of work.chapters) {
       const before = old.chapters.find(c => c.id === chapter.id);
       if (!before) continue;
-      const changed = !same(before.richContent, chapter.richContent) || before.content !== chapter.content;
-      chapter.revision = (before.revision || 1) + Number(changed);
-      if (changed && chapter.chapterMemory?.sourceContentHash !== crypto.createHash("sha256").update(String(chapter.content || "").replace(/\r\n?/g, "\n")).digest("hex")) {
+      const proseChanged = !isDeepStrictEqual(before.richContent, chapter.richContent) || before.content !== chapter.content;
+      // Older clients send prose and metadata together, so both share this lock.
+      const metadataChanged = ["title", "notes", "status", "planning"]
+        .some(key => !isDeepStrictEqual(before[key], chapter[key]));
+      chapter.revision = (before.revision || 1) + Number(proseChanged || metadataChanged);
+      if (proseChanged && chapter.chapterMemory?.sourceContentHash !== crypto.createHash("sha256").update(String(chapter.content || "").replace(/\r\n?/g, "\n")).digest("hex")) {
         if (chapter.chapterMemory) chapter.chapterMemory.status = "stale";
       }
     }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { errorText, type WorkSummary } from "../api";
+import { ApiError, errorText, type WorkSummary } from "../api";
 import {
   ARTIFACT_FIELDS,
   ARTIFACT_TYPES,
@@ -32,18 +32,21 @@ interface Pending {
   error: string;
 }
 
-function DraftCard({ proposal, storyLanguage, busy, onKeep, onUndo, onDiscard }: {
+function DraftCard({ proposal, storyLanguage, busy, conflictFields, onKeep, onUndo, onDiscard, onDismissConflict }: {
   proposal: Proposal;
   storyLanguage: string;
   busy: boolean;
+  conflictFields: string[];
   onKeep: (keys: string[]) => void;
-  onUndo: () => void;
+  onUndo: (keys?: string[]) => void;
   onDiscard: () => void;
+  onDismissConflict: () => void;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<Set<string>>(() => new Set(proposal.sections.map((section) => section.key)));
   const open = proposal.status === "pending" || proposal.status === "reverted";
   const keptKeys = new Set(Object.keys(proposal.previousValues));
+  const safeToUndo = [...keptKeys].filter(key => !conflictFields.includes(key));
 
   function toggle(key: string) {
     setSelected((current) => {
@@ -99,13 +102,22 @@ function DraftCard({ proposal, storyLanguage, busy, onKeep, onUndo, onDiscard }:
       ) : proposal.status === "applied" ? (
         <div className="draft-actions">
           <span className="draft-result" data-testid="draft-kept">{t("draft.kept")}</span>
-          <button type="button" className="btn quiet" disabled={busy} onClick={onUndo} data-testid="draft-undo">{t("draft.undo")}</button>
+          <button type="button" className="btn quiet" disabled={busy} onClick={() => onUndo()} data-testid="draft-undo">{t("draft.undo")}</button>
         </div>
       ) : (
         <div className="draft-actions">
           <span className="muted draft-result">{t("draft.discarded")}</span>
         </div>
       )}
+      {conflictFields.length ? (
+        <div className="notice" data-testid="draft-field-conflict">
+          <p role="alert">{t("draft.fieldConflict", { fields: conflictFields.map(key => t(`artifact.fields.${key}`)).join(t("draft.fieldSeparator")) })}</p>
+          <div className="draft-actions">
+            {!open && safeToUndo.length ? <button type="button" className="btn" disabled={busy} onClick={() => onUndo(safeToUndo)} data-testid="draft-undo-unaffected">{t("draft.undoUnaffected")}</button> : null}
+            <button type="button" className="btn quiet" onClick={onDismissConflict}>{t("ideate.cancel")}</button>
+          </div>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -120,6 +132,7 @@ export default function Ideate({ work }: IdeateProps) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [drafting, setDrafting] = useState<ArtifactType | null>(null);
   const [busyProposal, setBusyProposal] = useState("");
+  const [fieldConflict, setFieldConflict] = useState<{ proposalId: string; fields: string[] } | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
@@ -329,13 +342,16 @@ export default function Ideate({ work }: IdeateProps) {
 
   async function settle(proposalId: string, action: () => Promise<{ proposal: Proposal; storyBible?: StoryMaterial }>) {
     setBusyProposal(proposalId);
+    setFieldConflict(null);
     setError("");
     try {
       const result = await action();
       setProposals((current) => current.map((item) => (item.id === proposalId ? result.proposal : item)));
       if (result.storyBible) setMaterial(result.storyBible);
     } catch (cause) {
-      fail(cause);
+      if (cause instanceof ApiError && cause.code === "PROPOSAL_FIELD_CONFLICT" && Array.isArray(cause.params.fields)) {
+        setFieldConflict({ proposalId, fields: cause.params.fields });
+      } else fail(cause);
     } finally {
       setBusyProposal("");
     }
@@ -367,10 +383,12 @@ export default function Ideate({ work }: IdeateProps) {
       key={proposal.id}
       proposal={proposal}
       storyLanguage={work.language}
-      busy={busyProposal === proposal.id}
+      busy={Boolean(busyProposal)}
+      conflictFields={fieldConflict?.proposalId === proposal.id ? fieldConflict.fields : []}
       onKeep={(keys) => void settle(proposal.id, () => ideateApi.keep(work.id, proposal.id, keys))}
-      onUndo={() => void settle(proposal.id, () => ideateApi.undo(work.id, proposal.id))}
+      onUndo={(keys) => void settle(proposal.id, () => ideateApi.undo(work.id, proposal.id, keys))}
       onDiscard={() => void settle(proposal.id, () => ideateApi.discard(work.id, proposal.id))}
+      onDismissConflict={() => setFieldConflict(null)}
     />
   );
 

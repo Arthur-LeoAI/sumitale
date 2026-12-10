@@ -67,6 +67,7 @@ export default function Write({ summary, companion }: WriteProps) {
   const workRef = useRef<Work | null>(null);
   const dirtyRef = useRef(false);
   const editVersionRef = useRef(0);
+  const pendingEdits = useRef({ title: 0, richContent: 0 });
   const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef<Promise<void> | null>(null);
 
@@ -87,6 +88,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
   const showChapter = useCallback((next: Chapter | null) => {
     dirtyRef.current = false;
+    pendingEdits.current = { title: 0, richContent: 0 };
     setChapterId(next?.id ?? "");
     if (next && params.get("chapter") !== next.id) setParams({ chapter: next.id }, { replace: true });
     setTitle(next?.title ?? "");
@@ -125,25 +127,27 @@ export default function Write({ summary, companion }: WriteProps) {
       setSaveError(message);
       throw new Error(message);
     }
-    const startedAt = editVersionRef.current;
-    const change = { title: titleRef.current.trim() || target.title, richContent: editorRef.current.contents() };
+    const submitted = { ...pendingEdits.current };
+    const change = {
+      ...(submitted.title ? { title: titleRef.current.trim() || target.title } : {}),
+      ...(submitted.richContent ? { richContent: editorRef.current.contents() } : {})
+    };
     setSaveState("saving");
     const run = (async () => {
       try {
         const { chapter: saved, work: savedWork } = await writeApi.saveChapter(current.id, target.id, target.revision, change);
-        // A new title changes the chapter list's revision; keep it so later
-        // structure edits are checked against what this page has seen.
-        const next = workRef.current && {
-          ...workRef.current,
-          structureRevision: savedWork?.structureRevision ?? workRef.current.structureRevision,
-          chapters: workRef.current.chapters.map((item) => (item.id === saved.id ? saved : item))
-        };
-        workRef.current = next;
-        setWork(next);
-        if (editVersionRef.current === startedAt) {
-          dirtyRef.current = false;
-          setSaveState("saved");
+        // Pair the new structure revision with the chapter order it describes.
+        workRef.current = savedWork;
+        setWork(savedWork);
+        for (const field of ["title", "richContent"] as const) {
+          if (pendingEdits.current[field] === submitted[field]) pendingEdits.current[field] = 0;
         }
+        if (!pendingEdits.current.title) {
+          titleRef.current = saved.title;
+          setTitle(saved.title);
+        }
+        dirtyRef.current = Boolean(pendingEdits.current.title || pendingEdits.current.richContent);
+        if (!dirtyRef.current) setSaveState("saved");
         setSaveError("");
       } catch (cause) {
         const conflict = cause instanceof ApiError && cause.status === 409;
@@ -164,9 +168,9 @@ export default function Write({ summary, companion }: WriteProps) {
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
 
-  const scheduleSave = useCallback(() => {
+  const scheduleSave = useCallback((field: keyof typeof pendingEdits.current) => {
     dirtyRef.current = true;
-    editVersionRef.current += 1;
+    pendingEdits.current[field] = ++editVersionRef.current;
     setSaveState("saving");
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => void saveRef.current().catch(() => undefined), SAVE_DELAY_MS);
@@ -210,7 +214,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
   function onEdit() {
     setLength(manuscriptLength(editorRef.current?.text() ?? "", language));
-    scheduleSave();
+    scheduleSave("richContent");
   }
 
   // ---- Conflicts ----------------------------------------------------------
@@ -221,9 +225,17 @@ export default function Write({ summary, companion }: WriteProps) {
     setBusy(true);
     try {
       const { work: fresh } = await writeApi.work(summary.id);
+      const saved = fresh.chapters.find((item) => item.id === chapter.id);
+      if (!saved) {
+        setNotice(t("errors.CHAPTER_NOT_FOUND"));
+        return;
+      }
+      if (!pendingEdits.current.richContent) {
+        setContentKey(`${saved.id}:${saved.revision}:${Date.now()}`);
+        setLength(manuscriptLength(saved.content, language));
+      }
       setWork(fresh);
       workRef.current = fresh;
-      dirtyRef.current = true;
       await saveRef.current();
     } catch (cause) {
       setSaveError(errorText(t, cause));
@@ -310,7 +322,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
   // Story settings (title, premise, language…) move the story's structure
   // revision; read the story again so later edits are checked against it.
-  const settingsKey = [summary.title, summary.premise, summary.genre, summary.focus, summary.language].join(" ");
+  const settingsKey = [summary.title, summary.premise, summary.genre, summary.focus, summary.language].join("\u0000");
   const firstSettings = useRef(settingsKey);
   useEffect(() => {
     if (settingsKey === firstSettings.current) return;
@@ -441,8 +453,9 @@ export default function Write({ summary, companion }: WriteProps) {
                 readOnly={readOnly}
                 maxLength={150}
                 onChange={(event) => {
+                  titleRef.current = event.target.value;
                   setTitle(event.target.value);
-                  scheduleSave();
+                  scheduleSave("title");
                 }}
                 data-testid="chapter-title"
               />

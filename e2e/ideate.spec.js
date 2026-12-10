@@ -174,6 +174,42 @@ test("an AI draft is kept part by part, undone, and discarded", async ({ page, r
   await expect(page.getByTestId("draft-card").first()).toHaveAttribute("data-status", "discarded");
 });
 
+test("an older draft's undo keeps newer material and lets the writer undo unaffected fields", async ({ page, request }) => {
+  expectedFailures.get(page).push(409);
+  const workId = await newStory(request, { title: "The harbour", premise: "A lighthouse keeper receives a letter." });
+  const workPath = `/api/works/${workId}`;
+  await page.goto(`/app/works/${workId}/ideate`);
+  await page.getByTestId("draft-outline").click();
+  const draft = page.getByTestId("draft-card");
+  const section = (key) => draft.locator(`[data-key="${key}"]`).getByTestId("draft-section-checkbox");
+  await draft.getByTestId("draft-keep").click();
+  await expect(draft).toHaveAttribute("data-status", "applied");
+  await expect(section("logline")).toBeChecked();
+  await expect(section("outline")).toBeChecked();
+
+  const newer = "The author rewrote the core concept in another window.";
+  const storyBible = async () => (await (await request.get(workPath)).json()).work.storyBible;
+  expect((await request.patch(workPath, { data: { storyBible: { ...await storyBible(), logline: newer } } })).ok()).toBeTruthy();
+  const before = await storyBible();
+  expect(before.outline).toBeTruthy();
+
+  await draft.getByTestId("draft-undo").click();
+  const conflict = draft.getByTestId("draft-field-conflict");
+  await expect(conflict).toContainText("Core concept");
+  expect(await storyBible()).toEqual(before);
+  await conflict.getByRole("button", { name: "Cancel" }).click();
+  await expect(conflict).toBeHidden();
+
+  await draft.getByTestId("draft-undo").click();
+  await conflict.getByTestId("draft-undo-unaffected").click();
+  await expect(conflict).toBeHidden();
+  await expect(section("logline")).toBeChecked();
+  await expect(section("outline")).not.toBeChecked();
+  const saved = await storyBible();
+  expect(saved.logline).toBe(newer);
+  expect(saved.outline).toBe("");
+});
+
 test("conversations can be started, switched, renamed and deleted", async ({ page, request }) => {
   const workId = await newStory(request, { title: "Threads" });
   await page.goto(`/app/works/${workId}/ideate`);

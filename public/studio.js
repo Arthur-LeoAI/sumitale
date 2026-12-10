@@ -120,6 +120,7 @@ async function request(pathname, options = {}) {
     const error = new Error(describeServerError(payload.error, `请求失败（${response.status}）`));
     error.status = response.status;
     error.code = payload.error?.code || "";
+    error.params = payload.error?.params || {};
     throw error;
   }
   return payload;
@@ -1072,20 +1073,38 @@ async function applyProposal(proposalId, sectionKeys = null) {
     renderLibrary();
     showToast("草案已写入创作资料", "撤销", () => revertProposal(proposal.id));
   } catch (error) {
-    showToast(error.message);
+    showToast(proposalConflictMessage(error, proposal));
   }
 }
 
-async function revertProposal(proposalId) {
+function proposalConflictMessage(error, proposal) {
+  if (error.code !== "PROPOSAL_FIELD_CONFLICT" || !Array.isArray(error.params.fields)) return error.message;
+  const fields = error.params.fields.map(key => ARTIFACTS[proposal.type]?.fields[key] || key).join("、");
+  return `以下字段已有更新，当前保存的内容仍然保留：${fields}。`;
+}
+
+async function revertProposal(proposalId, sectionKeys) {
   const proposal = state.proposals.find((item) => item.id === proposalId);
   if (!proposal || !state.work) return;
-  const payload = await request(`/api/works/${encodeURIComponent(state.work.id)}/proposals/${encodeURIComponent(proposal.id)}/revert`, { method: "POST", body: "{}" });
-  Object.assign(proposal, payload.proposal);
-  state.work.storyBible = payload.storyBible;
-  renderConversation();
-  renderArtifactCards();
-  renderLibrary();
-  showToast("已撤销本次写入");
+  const workId = state.work.id;
+  try {
+    const payload = await request(`/api/works/${encodeURIComponent(workId)}/proposals/${encodeURIComponent(proposal.id)}/revert`, {
+      method: "POST", body: JSON.stringify({ sectionKeys })
+    });
+    if (state.work?.id !== workId) return;
+    Object.assign(proposal, payload.proposal);
+    state.work.storyBible = payload.storyBible;
+    renderConversation();
+    renderArtifactCards();
+    renderLibrary();
+    showToast(sectionKeys ? "已撤销所选字段" : "已撤销本次写入");
+  } catch (error) {
+    if (state.work?.id !== workId) return;
+    const message = proposalConflictMessage(error, proposal);
+    const selected = sectionKeys || Object.keys(proposal.previousValues || {});
+    const safe = error.code === "PROPOSAL_FIELD_CONFLICT" ? selected.filter(key => !error.params.fields.includes(key)) : [];
+    showToast(message, safe.length ? "只撤销未冲突字段" : "", safe.length ? () => revertProposal(proposalId, safe) : null);
+  }
 }
 
 async function discardProposal(proposalId) {

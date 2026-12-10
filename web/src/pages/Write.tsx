@@ -115,7 +115,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
   // ---- Saving -------------------------------------------------------------
 
-  const saveNow = useCallback(async (): Promise<void> => {
+  const saveNow = useCallback(async ({ preservePreviousContent = false } = {}): Promise<void> => {
     window.clearTimeout(timerRef.current);
     while (savingRef.current) await savingRef.current.catch(() => undefined);
     const current = workRef.current;
@@ -130,7 +130,7 @@ export default function Write({ summary, companion }: WriteProps) {
     const submitted = { ...pendingEdits.current };
     const change = {
       ...(submitted.title ? { title: titleRef.current.trim() || target.title } : {}),
-      ...(submitted.richContent ? { richContent: editorRef.current.contents() } : {})
+      ...(submitted.richContent ? { richContent: editorRef.current.contents(), ...(preservePreviousContent ? { preservePreviousContent } : {}) } : {})
     };
     setSaveState("saving");
     const run = (async () => {
@@ -236,7 +236,7 @@ export default function Write({ summary, companion }: WriteProps) {
       }
       setWork(fresh);
       workRef.current = fresh;
-      await saveRef.current();
+      await saveRef.current({ preservePreviousContent: true });
     } catch (cause) {
       setSaveError(errorText(t, cause));
     } finally {

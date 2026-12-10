@@ -202,7 +202,13 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
         const before = c.richContent;
         if (body.richContent || body.content !== undefined) {
           const delta = body.richContent ? normalizeRichContent(body.richContent) : plainTextToRichContent(body.content);
-          if (JSON.stringify(delta) !== JSON.stringify(before)) { await service.snapshot(w, c, "auto"); c.richContent = delta; c.content = richContentToMarkdown(delta); transformScenes(c, before, delta); invalidateDependencies(w, { chapterId: c.id, reason: "正文编辑" }); }
+          if (JSON.stringify(delta) !== JSON.stringify(before)) {
+            await service.snapshot(w, c, body.preservePreviousContent === true ? "manual" : "auto");
+            c.richContent = delta;
+            c.content = richContentToMarkdown(delta);
+            transformScenes(c, before, delta);
+            invalidateDependencies(w, { chapterId: c.id, reason: "正文编辑" });
+          }
         }
         for (const key of ["title", "notes", "status"]) if (body[key] !== undefined) c[key] = String(body[key]).slice(0, key === "notes" ? 10000 : 150);
         // Planning answers merge by key, so a chapter card can change one without the others.

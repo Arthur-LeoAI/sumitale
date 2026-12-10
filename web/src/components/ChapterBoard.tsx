@@ -28,7 +28,7 @@ function CardDialog({ work, chapter, number, onClose, onSaved, onReload }: {
   chapter: Chapter | null;
   number: number;
   onClose: () => void;
-  onSaved: (chapter: Chapter) => void;
+  onSaved: (work: Work) => void;
   onReload: () => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -62,7 +62,7 @@ function CardDialog({ work, chapter, number, onClose, onSaved, onReload }: {
     setError("");
     setConflict(false);
     try {
-      const { chapter: saved } = await writeApi.saveChapter(work.id, chapter.id, chapter.revision, {
+      const { work: saved } = await writeApi.saveChapter(work.id, chapter.id, chapter.revision, {
         title: draft.title.trim() || chapter.title,
         status: draft.status,
         planning: { goal: draft.goal.trim(), conflict: draft.conflict.trim(), hook: draft.hook.trim() }
@@ -137,8 +137,6 @@ export function ChapterBoard({ workId }: { workId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
-  const replace = (saved: Chapter) => setWork((current) => (current ? { ...current, chapters: current.chapters.map((chapter) => (chapter.id === saved.id ? { ...chapter, ...saved } : chapter)) } : current));
-
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -156,7 +154,7 @@ export function ChapterBoard({ workId }: { workId: string }) {
   const move = (chapter: Chapter, status: BoardColumn) =>
     run(async () => {
       if (columnOf(chapter) === status) return;
-      replace((await writeApi.saveChapter(workId, chapter.id, chapter.revision, { status })).chapter);
+      setWork((await writeApi.saveChapter(workId, chapter.id, chapter.revision, { status })).work);
     });
 
   const shift = (index: number, by: -1 | 1) =>
@@ -256,7 +254,7 @@ export function ChapterBoard({ workId }: { workId: string }) {
         chapter={open}
         number={open ? work.chapters.indexOf(open) + 1 : 0}
         onClose={() => setOpenId("")}
-        onSaved={replace}
+        onSaved={setWork}
         onReload={async () => {
           await load();
         }}

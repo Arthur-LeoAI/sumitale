@@ -137,6 +137,7 @@ function normalizeProposal(value) {
     status: ["pending", "applied", "discarded", "reverted"].includes(source.status) ? source.status : "pending",
     createdAt: normalizeDate(source.createdAt),
     appliedAt: normalizeText(source.appliedAt),
+    ...(Number.isSafeInteger(source.appliedAtRevision) && source.appliedAtRevision > 0 ? { appliedAtRevision: source.appliedAtRevision } : {}),
     sections,
     previousValues
   };
@@ -241,44 +242,68 @@ function createArtifactProposal(work, chatId, type, generated, sourceMessageId =
   });
 }
 
+function selectProposalFields(keys, selection) {
+  const allowed = new Set(keys);
+  const selected = Array.isArray(selection) ? [...new Set(selection.filter(key => allowed.has(key)))] : keys;
+  if (!selected.length) throw appError("PROPOSAL_NOTHING_SELECTED");
+  return selected;
+}
+
+function assertProposalFieldsUnchanged(fields) {
+  if (fields.length) throw appError("PROPOSAL_FIELD_CONFLICT", { fields });
+}
+
 function applyArtifactProposal(work, proposal, sectionKeys) {
   if (proposal.status !== "pending" && proposal.status !== "reverted") {
     const error = appError("PROPOSAL_ALREADY_HANDLED");
     throw error;
   }
-  const allowed = new Set(proposal.sections.map((section) => section.key));
-  const requested = Array.isArray(sectionKeys)
-    ? sectionKeys.filter((key) => allowed.has(key))
-    : [...allowed];
-  if (!requested.length) {
-    const error = appError("PROPOSAL_NOTHING_SELECTED");
-    throw error;
-  }
-  work.storyBible = normalizeStoryBible(work.storyBible);
+  const requested = selectProposalFields(proposal.sections.map(section => section.key), sectionKeys);
+  const sections = proposal.sections.filter(section => requested.includes(section.key));
+  const storyBible = normalizeStoryBible(work.storyBible);
+  assertProposalFieldsUnchanged(sections.filter(section => storyBible[section.key] !== section.before.trim()).map(section => section.key));
   proposal.previousValues = {};
-  for (const section of proposal.sections) {
-    if (!requested.includes(section.key)) {
-      continue;
-    }
-    proposal.previousValues[section.key] = work.storyBible[section.key] || "";
-    work.storyBible[section.key] = section.after;
+  for (const section of sections) {
+    proposal.previousValues[section.key] = storyBible[section.key];
+    storyBible[section.key] = section.after.trim();
   }
+  work.storyBible = storyBible;
   proposal.status = "applied";
   proposal.appliedAt = nowIso();
+  proposal.appliedAtRevision = work.rowVersion;
   return requested;
 }
 
-function revertArtifactProposal(work, proposal) {
+function appliedLater(other, proposal) {
+  if (other.id === proposal.id || other.status !== "applied") return false;
+  if (other.appliedAtRevision && proposal.appliedAtRevision) return other.appliedAtRevision > proposal.appliedAtRevision;
+  // Old proposals only have a timestamp. Treat indistinguishable applications
+  // conservatively so an ambiguous undo cannot erase another proposal.
+  return !other.appliedAt || !proposal.appliedAt || other.appliedAt >= proposal.appliedAt;
+}
+
+function revertArtifactProposal(work, proposal, sectionKeys) {
   if (proposal.status !== "applied") {
     const error = appError("PROPOSAL_NOT_APPLIED");
     throw error;
   }
-  work.storyBible = normalizeStoryBible(work.storyBible);
-  for (const [key, value] of Object.entries(proposal.previousValues || {})) {
-    work.storyBible[key] = String(value || "");
+  const storyBible = normalizeStoryBible(work.storyBible);
+  const previous = proposal.previousValues || {};
+  const requested = selectProposalFields(Object.keys(previous), sectionKeys);
+  const newer = (work.aiWorkspace?.proposals ?? []).filter(other => appliedLater(other, proposal));
+  const applied = new Map(proposal.sections.map(section => [section.key, section.after.trim()]));
+  assertProposalFieldsUnchanged(requested.filter(key => storyBible[key] !== applied.get(key)
+    || newer.some(other => Object.hasOwn(other.previousValues || {}, key))));
+  for (const key of requested) {
+    storyBible[key] = previous[key];
+    delete previous[key];
   }
-  proposal.status = "reverted";
-  proposal.appliedAt = "";
+  work.storyBible = storyBible;
+  if (!Object.keys(previous).length) {
+    proposal.status = "reverted";
+    proposal.appliedAt = "";
+    delete proposal.appliedAtRevision;
+  }
 }
 
 function normalizeDeltaAttributes(value) {

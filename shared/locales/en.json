@@ -236,6 +236,9 @@
     "discard": "Discard",
     "kept": "Added to your story material.",
     "undo": "Undo",
+    "fieldConflict": "Saved text has changed in these fields and is still in place: {{fields}}.",
+    "fieldSeparator": ", ",
+    "undoUnaffected": "Undo unaffected fields",
     "discarded": "Discarded.",
     "undone": "Taken back out. You can still keep it.",
     "replaces": "Replaces what is there now"
@@ -602,6 +605,7 @@
     "PROPOSAL_ALREADY_HANDLED": "This draft has already been handled and cannot be applied again.",
     "PROPOSAL_NOTHING_SELECTED": "Choose at least one part to apply.",
     "PROPOSAL_NOT_APPLIED": "Only an applied draft can be undone.",
+    "PROPOSAL_FIELD_CONFLICT": "Some fields have changed since this draft was prepared or kept. Your saved material is unchanged.",
     "ARTIFACT_TYPE_UNSUPPORTED": "This kind of story material is not supported.",
     "CANON_PROPOSAL_NOT_FOUND": "Canon proposal not found.",
     "CANON_PROPOSAL_ALREADY_HANDLED": "This canon proposal has already been handled.",

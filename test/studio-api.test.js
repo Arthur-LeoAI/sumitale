@@ -64,6 +64,62 @@ async function jsonRequest(pathname, options = {}) {
   return { response, payload: await response.json() };
 }
 
+test("undoing an older story material proposal preserves the later proposal", async () => {
+  const field = "logline";
+  const original = "作者原先确定的核心概念";
+  const firstPremise = "学徒守护最后一座灯塔";
+  const secondPremise = "学徒带领船队寻找新港";
+  const created = await jsonRequest("/api/works", {
+    method: "POST",
+    body: JSON.stringify({ title: "潮汐来信", premise: firstPremise, storyBible: { [field]: original } })
+  });
+  assert.equal(created.response.status, 201);
+  const workPath = `/api/works/${created.payload.work.id}`;
+  const chats = await jsonRequest(`${workPath}/chats`);
+  assert.equal(chats.response.status, 200);
+  const draftPath = `${workPath}/chats/${chats.payload.activeChatId}/proposals`;
+
+  async function draftAndApply() {
+    const drafted = await jsonRequest(draftPath, {
+      method: "POST", body: JSON.stringify({ type: "outline" })
+    });
+    assert.equal(drafted.response.status, 201);
+    const { proposal } = drafted.payload;
+    const applied = await jsonRequest(`${workPath}/proposals/${proposal.id}/apply`, {
+      method: "POST", body: JSON.stringify({ sectionKeys: [field] })
+    });
+    assert.equal(applied.response.status, 200);
+    assert.deepEqual(applied.payload.appliedKeys, [field]);
+    return { id: proposal.id, value: applied.payload.storyBible[field] };
+  }
+
+  const first = await draftAndApply();
+  assert.notEqual(first.value, original);
+
+  // The test model generates a different logline when the premise changes.
+  const updated = await jsonRequest(workPath, {
+    method: "PATCH", body: JSON.stringify({ premise: secondPremise })
+  });
+  assert.equal(updated.response.status, 200);
+  assert.equal(updated.payload.work.storyBible[field], first.value);
+  const second = await draftAndApply();
+  assert.notEqual(second.value, first.value);
+
+  const undone = await jsonRequest(`${workPath}/proposals/${first.id}/revert`, {
+    method: "POST", body: "{}"
+  });
+  assert.ok([200, 409].includes(undone.response.status));
+  const saved = await jsonRequest(workPath);
+  assert.equal(saved.response.status, 200);
+  assert.equal(saved.payload.work.storyBible[field], second.value);
+  const proposals = saved.payload.work.aiWorkspace.proposals;
+  assert.equal(proposals.find((proposal) => proposal.id === second.id).status, "applied");
+  if (undone.response.status === 409) {
+    assert.equal(proposals.find((proposal) => proposal.id === first.id).status, "applied");
+    assert.ok(undone.payload.error.code);
+  }
+});
+
 test("new studio supports chats, streaming, proposals and rich chapters", async () => {
   const created = await jsonRequest("/api/works", {
     method: "POST",

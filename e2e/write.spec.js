@@ -136,6 +136,12 @@ test("an edit made in another window is not overwritten silently", async ({ page
   await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 5000 });
   await expect(problem).toHaveCount(0);
   expect((await storedWork(request, workId)).chapters[0].content).toContain("Version from this window. More.");
+  const historyPath = `/api/works/${workId}/chapters/${chapter.id}/revisions`;
+  const { revisions } = await (await request.get(historyPath)).json();
+  const beforeReplacement = revisions.findLast(({ source }) => source === "manual");
+  expect(beforeReplacement).toBeDefined();
+  const { chapter: preserved } = await (await request.get(`${historyPath}/${beforeReplacement.id}`)).json();
+  expect(preserved.content).toBe("Version from the other window.");
 
   // The other way: load the saved version.
   const latest = (await storedWork(request, workId)).chapters[0];

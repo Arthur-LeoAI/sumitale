@@ -9,6 +9,8 @@ Sumitale is a local-first, AI-assisted writing studio for long-form fiction. Wri
 3. Develop the outline, relationships, worldbuilding, and timeline in the story bible.
 4. Open the chapter editor. It autosaves your draft and offers scene planning, chapter history, and a distraction-free focus mode. When you leave the writing page, pending edits are saved first. If a save fails, resolve the error in the editor and try again. Press Escape to leave focus mode.
 
+If another window saves the same chapter first, the writing desk keeps your edits and asks which version to use. It sends only the title or text you edited. In the AI workspace, draft conflicts identify the recently changed fields. You can cancel an undo or undo the unaffected fields.
+
 For a continuation or rewrite, Sumitale uses the current manuscript, approved canon, and recent chapter summaries as context. It checks the result for continuity issues and surfaces conflicts for review. You decide which suggested text to merge and which new facts to add to canon.
 
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.

@@ -54,7 +54,7 @@ const state = {
   quill: null,
   quillReady: false,
   suppressEditorEvents: false,
-  editorDirty: false,
+  pendingChapterEdits: new Map(),
   editorSaveTimer: null,
   editorSelection: null,
   aiEditResult: null,
@@ -120,6 +120,7 @@ async function request(pathname, options = {}) {
     const error = new Error(describeServerError(payload.error, `请求失败（${response.status}）`));
     error.status = response.status;
     error.code = payload.error?.code || "";
+    error.params = payload.error?.params || {};
     throw error;
   }
   return payload;
@@ -295,7 +296,7 @@ async function loadWorks(preferredId = "") {
 
 async function loadWork(workId) {
   if (state.aiAccepting) return showToast("正在写入正文，请稍候再切换作品。");
-  if (state.editorDirty) await saveChapterNow();
+  if (!await flushChapterDraft()) return;
   const [{ work }, chatPayload] = await Promise.all([
     request(`/api/works/${encodeURIComponent(workId)}`),
     request(`/api/works/${encodeURIComponent(workId)}/chats`)
@@ -477,7 +478,7 @@ function renderChapters() {
       state.suppressEditorEvents = true;
       state.quill.setContents([{ insert: "\n" }], "silent");
       state.quill.history.clear();
-      state.editorDirty = false;
+      state.pendingChapterEdits.clear();
       state.suppressEditorEvents = false;
       $("#chapterTitleInput").value = "";
       setSaveState("saved", state.work ? "请先新建章节" : "请先新建作品");
@@ -495,9 +496,7 @@ function initQuill() {
   });
   state.quill.on("text-change", (_delta, _oldDelta, source) => {
     if (source !== "user" || state.suppressEditorEvents) return;
-    invalidateAiEditResult();
-    state.editorDirty = true;
-    scheduleChapterSave();
+    scheduleChapterSave("richContent");
   });
   state.quill.on("selection-change", (range) => {
     if (!range || range.length <= 0) {
@@ -511,23 +510,24 @@ function initQuill() {
   state.quillReady = true;
 }
 
-function loadChapterIntoEditor() {
-  initQuill();
-  invalidateAiEditResult("章节已经切换，请为当前章节重新生成预览。");
-  const chapter = currentChapter();
-  if (!state.quill || !chapter) {
-    $("#chapterTitleInput").value = "";
-    return;
-  }
-  clearTimeout(state.editorSaveTimer);
+function showSavedProse(chapter) {
   const wasSuppressingEditorEvents = state.suppressEditorEvents;
   state.suppressEditorEvents = true;
   const rich = chapter.richContent?.ops ? chapter.richContent : { ops: [{ insert: `${chapter.content || ""}\n` }] };
   state.quill.setContents(rich.ops, "silent");
   state.quill.history.clear();
-  $("#chapterTitleInput").value = chapter.title || "";
-  state.editorDirty = false;
   state.suppressEditorEvents = wasSuppressingEditorEvents;
+}
+
+function loadChapterIntoEditor() {
+  initQuill();
+  invalidateAiEditResult("章节已经切换，请为当前章节重新生成预览。");
+  clearTimeout(state.editorSaveTimer);
+  state.pendingChapterEdits.clear();
+  const chapter = currentChapter();
+  $("#chapterTitleInput").value = chapter?.title || "";
+  if (!state.quill || !chapter) return;
+  showSavedProse(chapter);
   setSaveState("saved", "已保存");
 }
 
@@ -543,54 +543,76 @@ function positionSelectionTools(range) {
   toolbar.style.top = `${top}px`;
 }
 
-function scheduleChapterSave() {
+function scheduleChapterSave(field) {
+  invalidateAiEditResult();
+  state.pendingChapterEdits.set(field, state.editorRevision);
   setSaveState("saving", "保存中…");
   clearTimeout(state.editorSaveTimer);
   state.editorSaveTimer = setTimeout(() => saveChapterNow(), 800);
 }
 
-async function saveChapterNow() {
-  if (state.savingPromise) { await state.savingPromise; if (!state.editorDirty) return; }
-  let finishSave;
-  state.savingPromise = new Promise(resolve => { finishSave = resolve; });
+async function saveChapterNow(conflict) {
+  while (state.savingPromise) await state.savingPromise.catch(() => {});
   clearTimeout(state.editorSaveTimer);
   const work = state.work;
   const chapter = currentChapter();
-  if (!work || !chapter || !state.quill || !state.editorDirty) { finishSave(); state.savingPromise = null; return; }
+  if (conflict && (work?.id !== conflict.workId || chapter?.id !== conflict.chapterId)) return false;
+  if (!state.pendingChapterEdits.size) return true;
+  if (!work || !chapter || !state.quill) return false;
   const workId = work.id;
   const chapterId = chapter.id;
-  const savedRevision = state.editorRevision;
-  const title = $("#chapterTitleInput").value.trim() || chapter.title || "未命名章节";
-  const richContent = { version: 1, ops: state.quill.getContents().ops };
-  setSaveState("saving", "保存中…");
-  try {
-    const payload = await request(`/api/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ title, richContent, baseRevision: chapter.revision })
-    });
-    if (state.work?.id === workId) {
-      const index = state.work.chapters.findIndex((item) => item.id === chapterId);
-      if (index >= 0) state.work.chapters[index] = payload.chapter;
-      if (currentChapter()?.id === chapterId && state.editorRevision === savedRevision) {
-        state.editorDirty = false;
-        setSaveState("saved", "已保存");
-      }
-      renderChapters();
-      renderHeader();
-    }
-  } catch (error) {
-    setSaveState("error", "保存失败");
-    showToast(error.message);
-    if (error.status === 409) showSaveConflict(richContent, chapterId);
-  } finally {
-    finishSave(); state.savingPromise = null;
+  const titleInput = $("#chapterTitleInput");
+  const submitted = new Map(state.pendingChapterEdits);
+  const baseRevision = conflict?.revision ?? chapter.revision;
+  const patch = { baseRevision };
+  if (submitted.has("title") && titleInput.value.trim()) patch.title = titleInput.value.trim();
+  if (submitted.has("richContent")) {
+    patch.richContent = { version: 1, ops: state.quill.getContents().ops };
+    if (conflict) patch.preservePreviousContent = true;
   }
+  const target = `/api/works/${encodeURIComponent(workId)}/chapters/${encodeURIComponent(chapterId)}`;
+  setSaveState("saving", "保存中…");
+  const save = (async () => {
+    const saved = await request(target, { method: "PATCH", body: JSON.stringify(patch) });
+    if (state.work?.id !== workId) return;
+    state.work = saved.work;
+    if (currentChapter()?.id === chapterId) {
+      for (const [field, revision] of submitted) {
+        if (state.pendingChapterEdits.get(field) === revision) state.pendingChapterEdits.delete(field);
+      }
+      if (!state.pendingChapterEdits.has("title")) titleInput.value = saved.chapter.title || "";
+      if (conflict && !submitted.has("richContent") && !state.pendingChapterEdits.has("richContent")) showSavedProse(saved.chapter);
+      if (!state.pendingChapterEdits.size) setSaveState("saved", "已保存");
+    }
+    renderChapters();
+    renderHeader();
+  })();
+  state.savingPromise = save;
+  try {
+    await save;
+    return true;
+  } catch (error) {
+    if (state.work?.id === workId && currentChapter()?.id === chapterId) setSaveState("error", "保存失败");
+    if (conflict) throw error;
+    showToast(error.message);
+    if (error.status === 409) showSaveConflict(workId, chapterId);
+    return false;
+  } finally {
+    state.savingPromise = null;
+  }
+}
+
+async function flushChapterDraft() {
+  while (state.pendingChapterEdits.size) {
+    if (!await saveChapterNow()) return false;
+  }
+  return true;
 }
 
 async function addChapter() {
   if (state.aiAccepting) return showToast("正在写入正文，请稍候再新建章节。");
   if (!state.work) return;
-  await saveChapterNow();
+  if (!await flushChapterDraft()) return;
   const payload = await request(`/api/works/${encodeURIComponent(state.work.id)}/chapters`, { method: "POST", body: "{}" });
   state.work = payload.work;
   state.currentChapterId = payload.chapter.id;
@@ -637,7 +659,7 @@ async function generateEditorAiDraft() {
   const isCurrent = () => state.work?.id === requestedWorkId && currentChapter()?.id === requestedChapterId && state.editorRevision === requestedRevision;
   await saveChapterNow();
   if (!isCurrent()) return;
-  if (state.editorDirty) {
+  if (state.pendingChapterEdits.size) {
     showToast("正文尚未保存，不能基于旧版本生成。");
     return;
   }
@@ -769,7 +791,7 @@ async function acceptAiEdit() {
   if (state.aiAccepting) return;
   const result = state.aiEditResult;
   if (!result || !state.quill) return;
-  if (result.workId !== state.work?.id || result.chapterId !== currentChapter()?.id || result.editorRevision !== state.editorRevision || state.editorDirty) {
+  if (result.workId !== state.work?.id || result.chapterId !== currentChapter()?.id || result.editorRevision !== state.editorRevision || state.pendingChapterEdits.size) {
     invalidateAiEditResult();
     return showToast("正文或章节已经变化，请重新生成预览。");
   }
@@ -1072,20 +1094,38 @@ async function applyProposal(proposalId, sectionKeys = null) {
     renderLibrary();
     showToast("草案已写入创作资料", "撤销", () => revertProposal(proposal.id));
   } catch (error) {
-    showToast(error.message);
+    showToast(proposalConflictMessage(error, proposal));
   }
 }
 
-async function revertProposal(proposalId) {
+function proposalConflictMessage(error, proposal) {
+  if (error.code !== "PROPOSAL_FIELD_CONFLICT" || !Array.isArray(error.params.fields)) return error.message;
+  const fields = error.params.fields.map(key => ARTIFACTS[proposal.type]?.fields[key] || key).join("、");
+  return `以下字段已有更新，当前保存的内容仍然保留：${fields}。`;
+}
+
+async function revertProposal(proposalId, sectionKeys) {
   const proposal = state.proposals.find((item) => item.id === proposalId);
   if (!proposal || !state.work) return;
-  const payload = await request(`/api/works/${encodeURIComponent(state.work.id)}/proposals/${encodeURIComponent(proposal.id)}/revert`, { method: "POST", body: "{}" });
-  Object.assign(proposal, payload.proposal);
-  state.work.storyBible = payload.storyBible;
-  renderConversation();
-  renderArtifactCards();
-  renderLibrary();
-  showToast("已撤销本次写入");
+  const workId = state.work.id;
+  try {
+    const payload = await request(`/api/works/${encodeURIComponent(workId)}/proposals/${encodeURIComponent(proposal.id)}/revert`, {
+      method: "POST", body: JSON.stringify({ sectionKeys })
+    });
+    if (state.work?.id !== workId) return;
+    Object.assign(proposal, payload.proposal);
+    state.work.storyBible = payload.storyBible;
+    renderConversation();
+    renderArtifactCards();
+    renderLibrary();
+    showToast(sectionKeys ? "已撤销所选字段" : "已撤销本次写入");
+  } catch (error) {
+    if (state.work?.id !== workId) return;
+    const message = proposalConflictMessage(error, proposal);
+    const selected = sectionKeys || Object.keys(proposal.previousValues || {});
+    const safe = error.code === "PROPOSAL_FIELD_CONFLICT" ? selected.filter(key => !error.params.fields.includes(key)) : [];
+    showToast(message, safe.length ? "只撤销未冲突字段" : "", safe.length ? () => revertProposal(proposalId, safe) : null);
+  }
 }
 
 async function discardProposal(proposalId) {
@@ -1363,7 +1403,7 @@ function bindEvents() {
     const chapterButton = event.target.closest("[data-chapter-id]");
     if (chapterButton) {
       if (state.aiAccepting) return showToast("正在写入正文，请稍候再切换章节。");
-      await saveChapterNow();
+      if (!await flushChapterDraft()) return;
       state.currentChapterId = chapterButton.dataset.chapterId;
       renderChapters();
       loadChapterIntoEditor();
@@ -1434,11 +1474,7 @@ function bindEvents() {
     }
   });
   $("#addChapterButton").addEventListener("click", addChapter);
-  $("#chapterTitleInput").addEventListener("input", () => {
-    invalidateAiEditResult();
-    state.editorDirty = true;
-    scheduleChapterSave();
-  });
+  $("#chapterTitleInput").addEventListener("input", () => scheduleChapterSave("title"));
   $("#toggleEditorAiButton").addEventListener("click", () => {
     openEditorAi();
   });
@@ -1559,7 +1595,12 @@ function bindEvents() {
     if (event.target.matches('input[name="canon-proposal-fact"]')) updateCanonProposalSubmitState();
   });
   $("#rejectCanonProposalButton").addEventListener("click", rejectCanonProposal);
-  window.addEventListener("beforeunload", () => { if (state.editorDirty) saveChapterNow(); });
+  window.addEventListener("beforeunload", (event) => {
+    if (state.pendingChapterEdits.size || state.aiAccepting) {
+      event.preventDefault();
+      if (state.pendingChapterEdits.size) void saveChapterNow();
+    }
+  });
   window.addEventListener("resize", () => {
     const range = state.quill?.getSelection();
     if (range?.length) positionSelectionTools(range);

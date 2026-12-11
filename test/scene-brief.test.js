@@ -12,6 +12,8 @@ process.env.MOTAI_TEST_AI = "1";
 
 const { buildSceneBrief, normalizeExcluded } = require("../src/scene-brief");
 const { normalizeCanon } = require("../src/continuity");
+const { continuityFacts } = require("../src/canon-model");
+const { selectTemporalFacts } = require("../src/temporal");
 const { createAppServer } = require("../server");
 
 const server = createAppServer();
@@ -93,6 +95,42 @@ test("a goal comes from the scenes when the plan has none", () => {
   assert.deepEqual(buildSceneBrief(work, "c1").goal, { text: "Reach the ferry\nLose Kael", source: "scenes" });
 });
 
+test("the brief and writing context place an event-anchored payoff in the current chapter order", () => {
+  const work = {
+    language: "en",
+    chapters: Array.from({ length: 10 }, (_, n) => ({ id: `c${n + 1}` })),
+    canon: normalizeCanon({
+      events: [{ id: "plant", title: "A mark is drawn", chapterId: "c2" }, { id: "payoff", title: "The mark is explained", chapterId: "c9" }],
+      setups: [{ id: "mark", description: "The mark in the map", plantedIn: { kind: "event", id: "plant" }, paidOffIn: { kind: "event", id: "payoff" }, status: "paid" }]
+    })
+  };
+  const briefPhase = id => items(buildSceneBrief(work, id), "threads").find(item => item.setupId === "mark")?.reason;
+  const promptFact = id => selectTemporalFacts(continuityFacts(work, id), {
+    readerOrder: work.chapters.findIndex(chapter => chapter.id === id)
+  }).find(fact => fact.id === "derived:setup:mark");
+
+  assert.equal(briefPhase("c1"), undefined);
+  assert.equal(promptFact("c1"), undefined);
+  assert.equal(briefPhase("c3"), "open");
+  assert.match(promptFact("c3").value, /not paid off yet/);
+  assert.equal(promptFact("c3").status, "active");
+  assert.equal(briefPhase("c9"), "payoff");
+  assert.match(promptFact("c9").value, /paid off in this chapter/);
+  assert.equal(briefPhase("c10"), undefined);
+  assert.equal(promptFact("c10").status, "resolved");
+
+  const [payoff] = work.chapters.splice(8, 1);
+  work.chapters.splice(2, 0, payoff);
+  assert.equal(briefPhase("c3"), undefined);
+  assert.equal(promptFact("c3").status, "resolved");
+  assert.equal(briefPhase("c9"), "payoff");
+  work.chapters.splice(2, 1);
+  work.chapters.unshift(payoff);
+  assert.equal(briefPhase("c9"), undefined);
+  assert.equal(briefPhase("c3"), "open");
+  assert.match(promptFact("c3").value, /not paid off yet/);
+});
+
 test("HTTP: what the writer unticks in the brief is left out of what the assistant is given", async () => {
   const { body: { work } } = await call("/api/works", "POST", { title: "Brief", language: "en" });
   const chapter = work.chapters[0];
@@ -125,4 +163,82 @@ test("HTTP: what the writer unticks in the brief is left out of what the assista
   assert.ok(used.includes(`derived:entity:${mira.id}`));
   assert.ok(!used.includes(kaelFact), "the unticked card is left out");
   assert.ok(used.includes(ruleFact), "a rule stays even if asked to leave it out");
+});
+
+test("HTTP: explicit and inferred scenes use the same time and POV, and uncertain ranges require confirmation", async () => {
+  const { body: { work } } = await call("/api/works", "POST", { title: "Two points of view", language: "en" });
+  const [chapter] = work.chapters;
+  const root = `/api/works/${work.id}`;
+  const chapterPath = `${root}/chapters/${chapter.id}`;
+  const addEntity = async (data) => {
+    const result = await call(`${root}/canon/entities`, "POST", data);
+    assert.equal(result.status, 201);
+    return result.body.item;
+  };
+  const mira = await addEntity({ name: "Mira", type: "character" });
+  const kael = await addEntity({ name: "Kael", type: "character" });
+  const rule = await addEntity({ type: "rule", name: "Bells", summary: "A bell rings every evening." });
+  async function addFact(values) {
+    const { body: { work: current } } = await call(root);
+    const response = await call(`${root}/facts`, "POST", {
+      baseRevision: current.structureRevision,
+      canonRevision: current.canonRevision,
+      fact: { predicate: values.label, value: values.label, ...values }
+    });
+    assert.equal(response.status, 200);
+    return response.body.work.canon.facts.find(fact => fact.predicate === values.label).id;
+  }
+  const miraBelief = await addFact({ label: "Mira suspects a leak", scope: "belief", knowerId: mira.id, storyFrom: 1 });
+  const kaelBelief = await addFact({ label: "Kael expects an arrest", scope: "belief", knowerId: kael.id, storyFrom: 1 });
+  const futureTime = await addFact({ label: "War breaks out later", storyFrom: 10 });
+  const futureChapter = await addFact({ label: "The reader learns this later", readerOrder: 1 });
+  const first = "Mira waited at the ferry.\n";
+  const content = `${first}Kael counted the coins.`;
+  const saved = await call(chapterPath, "PATCH", { baseRevision: chapter.revision, content });
+  assert.equal(saved.status, 200);
+  const early = { id: "scene_early", title: "Mira watches", povId: mira.id, storyTime: 3, start: 0, end: first.length };
+  const late = { id: "scene_late", title: "Kael waits", povId: kael.id, storyTime: 15, start: first.length, end: content.length };
+  async function saveScenes(scenes) {
+    const { body: { work: current } } = await call(root);
+    const response = await call(`${chapterPath}/scenes`, "PATCH", { baseRevision: saved.body.chapter.revision, structureRevision: current.structureRevision, scenes });
+    assert.equal(response.status, 200);
+  }
+  await saveScenes([early, late]);
+
+  async function enqueue(requestId, data) {
+    return call("/api/tasks", "POST", { requestId, workId: work.id, chapterId: chapter.id, baseRevision: saved.body.chapter.revision, mode: "custom", instruction: "A small gesture", ...data });
+  }
+  async function finished(response) {
+    assert.equal(response.status, 202);
+    let task = response.body.task;
+    while (!["completed", "failed"].includes(task.status)) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      task = (await call(`/api/tasks/${task.id}`)).body.task;
+    }
+    assert.equal(task.status, "completed", task.message);
+    return task.result.generation;
+  }
+
+  const range = { index: 4, length: 0 };
+  const inferred = await finished(await enqueue("inferred-scene", { range }));
+  const explicit = await finished(await enqueue("classic-scene", { range, sceneId: early.id }));
+  assert.equal(inferred.sceneId, early.id);
+  assert.equal(explicit.sceneId, early.id);
+  assert.deepEqual(inferred.context.canonFactIds, explicit.context.canonFactIds);
+  for (const id of [`derived:entity:${rule.id}`, miraBelief]) assert.ok(inferred.context.canonFactIds.includes(id), id);
+  for (const id of [kaelBelief, futureTime, futureChapter]) assert.ok(!inferred.context.canonFactIds.includes(id), id);
+
+  const crossing = { index: first.length - 2, length: 4 };
+  const ambiguous = await enqueue("ambiguous-scene", { range: crossing });
+  assert.equal(ambiguous.status, 409);
+  assert.equal(ambiguous.body.error.code, "SCENE_CONTEXT_AMBIGUOUS");
+  const confirmed = await finished(await enqueue("confirmed-chapter", { range: crossing, chapterWide: true }));
+  assert.equal(confirmed.sceneId, "");
+  assert.ok(!confirmed.context.canonFactIds.includes(miraBelief));
+  assert.ok(!confirmed.context.canonFactIds.includes(kaelBelief));
+
+  await saveScenes([{ ...early, needsRelocation: true }, late]);
+  const stale = await enqueue("stale-scene-anchor", { range });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, "SCENE_NEEDS_RELOCATION");
 });

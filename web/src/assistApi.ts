@@ -81,6 +81,8 @@ export const assistApi = {
     instruction: string;
     selectedText: string;
     range: Range;
+    sceneRange?: Range;
+    chapterWide?: boolean;
   }) => request<{ task: Task }>("/api/tasks", post({ ...input, requestId: crypto.randomUUID(), autoRewrite: true })),
   cancel: (taskId: string) => request<{ task: Task }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, post({})),
   task: (taskId: string) => request<{ task: Task }>(`/api/tasks/${encodeURIComponent(taskId)}`),

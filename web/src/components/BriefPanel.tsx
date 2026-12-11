@@ -15,7 +15,7 @@ interface BriefItem {
   factId: string;
   label: string;
   detail: string;
-  reason: "named" | "event" | "between" | "always" | "happens" | "open" | "payoff" | "elsewhere";
+  reason: "named" | "pov" | "event" | "between" | "always" | "happens" | "open" | "payoff" | "elsewhere";
   excludable: boolean;
 }
 

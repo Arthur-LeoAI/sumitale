@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
+import { castApi, type Entity } from "../castApi";
 import { formatRelativeTime } from "../format";
 import { usePreferences } from "../preferences";
 import type { WriteContext } from "../pages/Write";
@@ -177,6 +178,7 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
   const { t } = useTranslation();
   const { work, chapter } = context;
   const [scenes, setScenes] = useState<Scene[]>([]);
+  const [characters, setCharacters] = useState<Entity[]>([]);
   const [editing, setEditing] = useState<{ index: number; scene: Scene } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -186,6 +188,15 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
     setEditing(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapter.id, chapter.revision]);
+
+  useEffect(() => {
+    let active = true;
+    setCharacters([]);
+    castApi.canon(work.id).then(({ canon }) => {
+      if (active) setCharacters(canon.entities.filter(entity => entity.type === "character"));
+    }).catch((cause) => { if (active) setError(errorText(t, cause)); });
+    return () => { active = false; };
+  }, [work.id, t]);
 
   async function saveScenes(next: Scene[]) {
     setBusy(true);
@@ -278,6 +289,19 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
               <input id={`scene-${key}`} className="field" maxLength={key === "timeLabel" ? 240 : 4000} value={editing.scene[key]} lang={work.language} onChange={(event) => set(key, event.target.value)} data-testid={`scene-${key}`} />
             </div>
           ))}
+          <div className="scene-field">
+            <label className="caps" htmlFor="scene-pov">{t("scenes.fields.pov")}</label>
+            <select id="scene-pov" className="field" value={editing.scene.povId} onChange={(event) => set("povId", event.target.value)} data-testid="scene-pov">
+              <option value="">{t("scenes.noPov")}</option>
+              {editing.scene.povId && !characters.some(entity => entity.id === editing.scene.povId)
+                ? <option value={editing.scene.povId}>{t("scenes.unavailablePov")}</option> : null}
+              {characters.map(entity => <option key={entity.id} value={entity.id}>{entity.name}</option>)}
+            </select>
+          </div>
+          <div className="scene-field">
+            <label className="caps" htmlFor="scene-story-time">{t("scenes.fields.storyTime")}</label>
+            <input id="scene-story-time" className="field" type="number" step="any" value={editing.scene.storyTime ?? ""} onChange={(event) => set("storyTime", Number.isFinite(event.target.valueAsNumber) ? event.target.valueAsNumber : null)} data-testid="scene-story-time" />
+          </div>
           <label className="scene-check">
             <input type="checkbox" checked={editing.scene.flashback} onChange={(event) => set("flashback", event.target.checked)} data-testid="scene-flashback" />
             {t("scenes.fields.flashback")}

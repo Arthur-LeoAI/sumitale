@@ -1,7 +1,7 @@
 "use strict";
 const { createId, nowIso, normalizeStoryLanguage, normalizeChapterPlanning, STORY_FOCUSES } = require("./domain");
 const { plainTextToRichContent, normalizeRichContent, richContentToMarkdown } = require("./studio");
-const { upgradeWork, normalizeScene, ensureVersion, transformScenes, deltaLength, mergeHunks, fail } = require("./workspace");
+const { upgradeWork, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, mergeHunks, fail } = require("./workspace");
 const { invalidateDependencies, normalizeTemporalFact, adjudicateConflict } = require("./temporal");
 const { chapterDerivedFactIds } = require("./canon-model");
 const { buildSceneBrief, normalizeExcluded } = require("./scene-brief");
@@ -18,6 +18,7 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
         if (!chapter) fail("CHAPTER_NOT_FOUND"); ensureVersion(chapter.revision, body.baseRevision);
         // Writing a scene needs the writer's own account of it.
         if (body.mode === "scene" && !String(body.instruction || "").trim()) fail("PLAIN_ACCOUNT_REQUIRED");
+        if (body.kind !== "review" && body.kind !== "extract") resolveGenerationScene(chapter, body);
         return result(res, { task: await tasks.create(body) }, 202);
       }
       if (req.method === "POST" && p[3] === "cancel") return result(res, { task: await tasks.cancel(p[2]) });

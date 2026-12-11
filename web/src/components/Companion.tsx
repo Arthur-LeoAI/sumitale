@@ -3,7 +3,7 @@ import { StylePicker } from "./StylePicker";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { errorText } from "../api";
+import { ApiError, errorText } from "../api";
 import {
   NEEDS_SELECTION,
   WRITE_MODES,
@@ -88,21 +88,34 @@ function Assistant({ context, onReviewQueued, openPanel }: { context: WriteConte
       await context.flush();
       controller.signal.throwIfAborted();
       const current = context.currentChapter();
-      const { task: started } = await assistApi.start({
+      const input = {
         workId: work.id,
         chapterId: current.id,
         baseRevision: current.revision,
         mode: requestedMode,
         instruction: account,
         selectedText,
-        range
-      });
-      if (controller.signal.aborted) {
-        void assistApi.cancel(started.id).catch(() => undefined);
-        return;
+        range,
+        ...(requestedMode === "scene" && selection?.length ? { sceneRange: selection } : {})
+      };
+      async function startAndFollow(chapterWide = false) {
+        const { task: started } = await assistApi.start({ ...input, chapterWide });
+        if (controller.signal.aborted) {
+          void assistApi.cancel(started.id).catch(() => undefined);
+          controller.signal.throwIfAborted();
+        }
+        setTask(started);
+        return followTask(started, setTask, controller.signal);
       }
-      setTask(started);
-      const result = await followTask(started, setTask, controller.signal);
+      let result;
+      try {
+        result = await startAndFollow();
+      } catch (cause) {
+        if (controller.signal.aborted || !(cause instanceof ApiError)
+          || !["SCENE_CONTEXT_AMBIGUOUS", "SCENE_NEEDS_RELOCATION"].includes(cause.code)
+          || !window.confirm(`${errorText(t, cause)}\n\n${t("assist.confirmChapterContext")}`)) throw cause;
+        result = await startAndFollow(true);
+      }
       controller.signal.throwIfAborted();
       const hunks = result.generation.hunks ?? [];
       setRun({ baseRevision: current.revision, chapterId: current.id, mode: requestedMode, instruction: account, result, selected: new Set(hunks.map((hunk) => hunk.id)) });

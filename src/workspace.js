@@ -28,6 +28,33 @@ function normalizeScene(value = {}, length = 1) {
     needsRelocation: Boolean(value.needsRelocation)
   };
 }
+function resolveGenerationScene(chapter, { sceneId, sceneRange, range, chapterWide } = {}) {
+  const selection = sceneRange ?? range;
+  if (selection && (!Number.isInteger(selection.index) || !Number.isInteger(selection.length) || selection.index < 0
+    || selection.length < 0 || selection.index + selection.length > deltaLength(chapter.richContent) - 1)) fail("RANGE_INVALID");
+  if (chapterWide === true) return null;
+
+  const scenes = chapter.scenes || [];
+  const start = selection?.index;
+  const end = start + selection?.length;
+  const contains = scene => scene.start <= start && end <= scene.end;
+  if (sceneId) {
+    const scene = scenes.find(candidate => candidate.id === sceneId);
+    if (!scene || scene.needsRelocation) fail("SCENE_NEEDS_RELOCATION");
+    if (selection && !contains(scene)) fail("SCENE_CONTEXT_AMBIGUOUS");
+    return scene;
+  }
+  if (!selection) return null;
+
+  // Anchors use document offsets. A selection excludes its end, while a
+  // cursor at a shared boundary does not identify either side by itself.
+  const matches = scenes.filter(scene => selection.length
+    ? scene.start < end && scene.end > start
+    : contains(scene));
+  if (matches.some(scene => scene.needsRelocation) || (!matches.length && scenes.some(scene => scene.needsRelocation))) fail("SCENE_NEEDS_RELOCATION");
+  if (matches.length > 1 || (matches.length === 1 && !contains(matches[0]))) fail("SCENE_CONTEXT_AMBIGUOUS");
+  return matches[0] ?? null;
+}
 // Defaults of one story. Storage works story by story (see src/storage.js), so
 // everything a story needs is set here, not on the database as a whole.
 function upgradeWork(work, version = 5) {
@@ -183,4 +210,4 @@ function createWorkspaceService(store, directory) {
   }
   return { snapshot, readSnapshot, mutate, historyDir };
 }
-module.exports = { upgradeWork, upgradeWorkspace, bumpVersions, bumpWorkVersions, createWorkspaceService, normalizeScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, replaceRange, fail };
+module.exports = { upgradeWork, upgradeWorkspace, bumpVersions, bumpWorkVersions, createWorkspaceService, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, replaceRange, fail };

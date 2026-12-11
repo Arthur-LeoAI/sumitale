@@ -1,4 +1,4 @@
-import { request } from "./api";
+import { request, requestResponse } from "./api";
 
 export interface ProviderStatus {
   provider: string;
@@ -62,6 +62,11 @@ export interface BackupStatus {
   lastBackup: { name: string; createdAt: string } | null;
 }
 
+export interface MissingBackupFiles {
+  historyIds: string[];
+  imageNames: string[];
+}
+
 const post = (data: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(data) });
 
 export const settingsApi = {
@@ -73,5 +78,7 @@ export const settingsApi = {
   usage: () => request<Usage>("/api/usage"),
   tasks: () => request<{ tasks: TaskSummary[] }>("/api/tasks"),
   backupStatus: () => request<{ automatic: BackupStatus }>("/api/backup/status"),
-  restore: (backup: unknown) => request<{ ok: boolean }>("/api/backup/restore", post(backup))
+  backupFile: (name: string) => `/api/backup/files/${encodeURIComponent(name)}`,
+  downloadBackup: (allowMissing: boolean) => requestResponse(allowMissing ? "/api/backup?allowMissing=1" : "/api/backup"),
+  restore: (backup: unknown) => request<{ ok: boolean; previousBackup: string; previousBackupMissing?: MissingBackupFiles }>("/api/backup/restore", post(backup))
 };

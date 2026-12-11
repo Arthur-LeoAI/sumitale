@@ -13,6 +13,8 @@ For a continuation or rewrite, Sumitale uses the current manuscript, approved ca
 
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.
 
+In **Settings → Backup**, you can download a portable library backup with chapter history, covers, and chapter images. If files are missing, download the readable material and check the missing-files list. A restore offers a download of the library it replaced.
+
 ## Run from source
 
 Use Node.js 24 LTS and pnpm 10. Run these commands from the repository root:

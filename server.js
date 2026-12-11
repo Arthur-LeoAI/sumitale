@@ -111,14 +111,14 @@ const COVER_HISTORY_LIMIT = 16;
 const DEFAULT_COVER_PATH = "/assets/writing-workspace.png";
 const COVER_MAX_BYTES = 25 * 1024 * 1024;
 const WALLPAPER_MAX_BYTES = 25 * 1024 * 1024;
-const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
+const BACKUP_MAX_BYTES = 64 * 1024 * 1024;
 const BACKUP_MAX_COVER_BYTES = 40 * 1024 * 1024;
 // Backups are written with the brand-neutral codename; files made before the
 // rename ("motai-backup", "墨台-…") are still read.
 const BACKUP_FORMAT = `${require("./shared/brand.json").codename}-backup`;
 const LEGACY_BACKUP_FORMATS = new Set(["motai-backup"]);
 const SAFETY_BACKUP_REASONS = { "自动": "auto", "恢复前": "before-restore" };
-const SAFETY_BACKUP_PATTERN = new RegExp(`^${require("./shared/brand.json").codename}-auto-\\d{14}\\.backup\\.json$`);
+const SAFETY_BACKUP_PATTERN = new RegExp(`^${require("./shared/brand.json").codename}-(auto|before-restore)-\\d{14}(?:-[a-zA-Z0-9]+)?\\.backup\\.json$`);
 const LEGACY_SAFETY_BACKUP_PATTERN = /^墨台-自动-\d{14}\.motai-backup\.json$/u;
 const BACKUP_VERSION = 1;
 const AUTOMATIC_BACKUP_INTERVAL_MS = 12 * 60 * 60 * 1000;
@@ -140,7 +140,7 @@ const workspaceContext = new AsyncLocalStorage();
 const accountRuntimes = new Map();
 
 function createRuntime(store, directory) {
-  const workspace = createWorkspaceService(store, directory);
+  const workspace = createWorkspaceService(store, directory, scheduleAutomaticBackup);
   const tasks = createTaskService(store, async input => input.kind === "review" ? reviewChapterTask(input) : input.kind === "extract" ? extractManuscriptTask(input) : createConstrainedGeneration(input));
   return {
     store, directory, workspace, tasks,
@@ -1222,71 +1222,99 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-async function buildBackupPayload() {
-  const db = await readDb();
+function backupTooLarge() {
+  return appError("BACKUP_TOO_LARGE", { limitMiB: BACKUP_MAX_BYTES / (1024 * 1024) });
+}
+
+function serializeBackup(payload) {
+  const json = JSON.stringify(payload);
+  if (Buffer.byteLength(json) > BACKUP_MAX_BYTES) throw backupTooLarge();
+  return json;
+}
+
+async function writeBackupFile(target, contents) {
+  const temporary = path.join(path.dirname(target), `${createId("restore")}.tmp`);
+  try {
+    await fsp.writeFile(temporary, contents, { flag: "wx" });
+    await fsp.rename(temporary, target);
+  } finally {
+    await fsp.unlink(temporary).catch(() => undefined);
+  }
+}
+
+const BACKUP_MARKDOWN_IMAGE = /(!\[[^\]\r\n]*\]\()(\/data\/covers\/[^)\s]+)(\))/gu;
+
+function mapChapterImages(chapter, mapUrl) {
+  const mapMarkdown = text => String(text || "").replace(BACKUP_MARKDOWN_IMAGE, (_, start, url, end) => `${start}${mapUrl(url)}${end}`);
+  chapter.content = mapMarkdown(chapter.content);
+  if (!Array.isArray(chapter.richContent?.ops)) return;
+  chapter.richContent.ops = chapter.richContent.ops.map(op => {
+    if (typeof op?.insert === "string") return { ...op, insert: mapMarkdown(op.insert) };
+    if (typeof op?.insert?.image === "string") return { ...op, insert: { ...op.insert, image: mapUrl(op.insert.image) } };
+    return op;
+  });
+}
+
+async function buildBackupPayload({ allowMissing = false } = {}) {
+  const db = cloneJson(await readDb());
+  const missing = { historyIds: [], imageNames: [] };
   const history = {};
-  for (const work of db.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
-    for (const revision of chapter.revisions || []) {
-      history[revision.id] = { workId: work.id, chapter: await runtime().workspace.readSnapshot(work, chapter, revision.id) };
+  const fileNames = new Set();
+  const collectImage = (url) => {
+    const fileName = localCoverFileName(url);
+    if (fileName) fileNames.add(fileName);
+    return url;
+  };
+
+  for (const work of db.works) {
+    collectImage(work.cover);
+    for (const item of normalizeCoverHistory(work.coverHistory)) collectImage(item.cover);
+    for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
+      mapChapterImages(chapter, collectImage);
+      const available = [];
+      for (const revision of chapter.revisions || []) {
+        try {
+          const snapshot = await runtime().workspace.readSnapshot(work, chapter, revision.id);
+          mapChapterImages(snapshot, collectImage);
+          history[revision.id] = { workId: work.id, chapter: snapshot };
+          available.push(revision);
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+          missing.historyIds.push(revision.id);
+        }
+      }
+      chapter.revisions = available;
     }
   }
   const covers = {};
   let totalCoverBytes = 0;
 
-  for (const work of db.works || []) {
-    const fileNames = new Set([localCoverFileName(work?.cover)]);
-    for (const item of normalizeCoverHistory(work?.coverHistory)) {
-      fileNames.add(localCoverFileName(item.cover));
+  for (const fileName of fileNames) {
+    let buffer;
+    try {
+      buffer = await fsp.readFile(path.join(runtime().covers, fileName));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      missing.imageNames.push(fileName);
+      continue;
     }
-    for (const chapter of work?.chapters || []) {
-      const matcher = /!\[[^\]]*\]\((\/data\/covers\/illustration-[^)\s]+)\)/giu;
-      for (const match of String(chapter?.content || "").matchAll(matcher)) {
-        fileNames.add(localCoverFileName(match[1]));
-      }
-    }
-
-    for (const fileName of fileNames) {
-      if (!fileName || covers[fileName]) {
-        continue;
-      }
-
-      const filePath = path.join(runtime().covers, fileName);
-      let buffer;
-      try {
-        buffer = await fsp.readFile(filePath);
-      } catch (error) {
-        if (error.code === "ENOENT") {
-          continue;
-        }
-        throw error;
-      }
-
-      if (!buffer.length || buffer.length > COVER_MAX_BYTES) {
-        const error = appError("BACKUP_LOCAL_IMAGE_MISSING", { fileName });
-        throw error;
-      }
-
-      totalCoverBytes += buffer.length;
-      if (totalCoverBytes > BACKUP_MAX_COVER_BYTES) {
-        const error = appError("BACKUP_IMAGES_TOO_LARGE");
-        throw error;
-      }
-
-      covers[fileName] = {
-        mime: imageMimeForExtension(path.extname(fileName)),
-        data: buffer.toString("base64")
-      };
-    }
+    if (!buffer.length || buffer.length > COVER_MAX_BYTES) fail("BACKUP_LOCAL_IMAGE_MISSING", { fileName });
+    totalCoverBytes += buffer.length;
+    if (totalCoverBytes > BACKUP_MAX_COVER_BYTES) fail("BACKUP_IMAGES_TOO_LARGE");
+    covers[fileName] = { mime: imageMimeForExtension(path.extname(fileName)), data: buffer.toString("base64") };
   }
 
+  const incomplete = missing.historyIds.length || missing.imageNames.length;
+  if (incomplete && !allowMissing) fail("BACKUP_FILES_UNAVAILABLE", missing);
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     createdAt: nowIso(),
     appVersion: PACKAGE_VERSION,
-    database: cloneJson(db),
+    database: db,
     covers,
-    history
+    history,
+    ...(incomplete ? { missing } : {})
   };
 }
 
@@ -1337,12 +1365,13 @@ function normalizeBackupPayload(value) {
 }
 
 async function createSafetyBackup(reason) {
-  const payload = await buildBackupPayload();
+  const payload = await buildBackupPayload({ allowMissing: true });
   const backupDir = path.join(runtime().directory, "backups");
   await fsp.mkdir(backupDir, { recursive: true });
-  const filePath = path.join(backupDir, `${brand.codename}-${SAFETY_BACKUP_REASONS[reason] || "manual"}-${backupTimestamp()}.backup.json`);
-  await fsp.writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  return filePath;
+  const suffix = createId("backup").split("_")[1];
+  const filePath = path.join(backupDir, `${brand.codename}-${SAFETY_BACKUP_REASONS[reason]}-${backupTimestamp()}-${suffix}.backup.json`);
+  await writeBackupFile(filePath, serializeBackup(payload));
+  return { filePath, missing: payload.missing };
 }
 
 async function listAutomaticBackups() {
@@ -1358,7 +1387,7 @@ async function listAutomaticBackups() {
   }
 
   const backups = await Promise.all(entries
-    .filter((entry) => entry.isFile() && (SAFETY_BACKUP_PATTERN.test(entry.name) || LEGACY_SAFETY_BACKUP_PATTERN.test(entry.name)))
+    .filter((entry) => entry.isFile() && (SAFETY_BACKUP_PATTERN.exec(entry.name)?.[1] === "auto" || LEGACY_SAFETY_BACKUP_PATTERN.test(entry.name)))
     .map(async (entry) => {
       const filePath = path.join(backupDir, entry.name);
       const stats = await fsp.stat(filePath);
@@ -1413,50 +1442,37 @@ async function restoreBackupPayload(value, ownerId) {
   const restoreBase = (await readDb()).storeRevision;
   const previousBackup = await createSafetyBackup("恢复前");
   await fsp.mkdir(runtime().workspace.historyDir, { recursive: true });
-  for (const work of backup.database.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
-    for (const revision of chapter.revisions || []) {
-      const original = history[revision.id]; const nextId = createId("revision");
-      await fsp.writeFile(path.join(runtime().workspace.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
-      revision.id = nextId;
-    }
-  }
   for (const task of backup.database.tasks || []) if (!["completed", "failed", "cancelled", "interrupted"].includes(task.status)) task.status = "interrupted";
   await fsp.mkdir(runtime().covers, { recursive: true });
   const coverPathMap = new Map();
 
   for (const [fileName, buffer] of Object.entries(backup.covers)) {
     const extension = path.extname(fileName).toLowerCase();
-    const restoredName = `restore-${backupTimestamp()}-${createId("cover").slice(-8)}${extension}`;
-    await fsp.writeFile(path.join(runtime().covers, restoredName), buffer);
+    const restoredName = `restore-${createHash("sha256").update(buffer).digest("hex")}${extension}`;
+    await writeBackupFile(path.join(runtime().covers, restoredName), buffer);
     coverPathMap.set(fileName, `${COVER_URL_PREFIX}/${restoredName}`);
   }
 
+  const mapCover = (url) => coverPathMap.get(localCoverFileName(url)) ?? url;
   for (const work of backup.database.works) {
     if (!work || typeof work !== "object") {
       continue;
     }
     if (ownerId) work.ownerId = ownerId;
-    const fileName = localCoverFileName(work.cover);
-    if (fileName && coverPathMap.has(fileName)) {
-      work.cover = coverPathMap.get(fileName);
-    }
-    work.coverHistory = normalizeCoverHistory(work.coverHistory).map((item) => {
-      const itemFileName = localCoverFileName(item.cover);
-      return itemFileName && coverPathMap.has(itemFileName)
-        ? { ...item, cover: coverPathMap.get(itemFileName) }
-        : item;
-    });
+    work.cover = mapCover(work.cover);
+    work.coverHistory = normalizeCoverHistory(work.coverHistory).map(item => ({ ...item, cover: mapCover(item.cover) }));
     ensureCoverHistory(work);
-    for (const chapter of work.chapters || []) {
-      const rewriteLocalCoverPath = (input) => String(input || "").replace(/\/data\/covers\/([^\s)]+)/g, (full, name) => {
-        const original = validateBackupCoverName(name);
-        return original && coverPathMap.has(original) ? coverPathMap.get(original) : full;
-      });
-      chapter.content = rewriteLocalCoverPath(chapter.content);
-      if (chapter.richContent && Array.isArray(chapter.richContent.ops)) {
-        chapter.richContent.ops = chapter.richContent.ops.map((op) => typeof op?.insert === "string"
-          ? { ...op, insert: rewriteLocalCoverPath(op.insert) }
-          : op);
+    for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
+      mapChapterImages(chapter, mapCover);
+      for (const revision of chapter.revisions || []) {
+        const original = cloneJson(history[revision.id]);
+        const snapshot = original.chapter;
+        snapshot.richContent = snapshot.richContent ? normalizeRichContent(snapshot.richContent) : plainTextToRichContent(snapshot.content);
+        mapChapterImages(snapshot, mapCover);
+        const nextId = createId("revision");
+        await fsp.writeFile(path.join(runtime().workspace.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
+        revision.id = nextId;
+        revision.hash = createHash("sha256").update(JSON.stringify(snapshot.richContent)).digest("hex");
       }
     }
   }
@@ -1464,7 +1480,8 @@ async function restoreBackupPayload(value, ownerId) {
   backup.database.storeRevision = restoreBase;
   await writeDb(backup.database, { automaticBackup: false });
   return {
-    previousBackup: path.basename(previousBackup),
+    previousBackup: path.basename(previousBackup.filePath),
+    ...(previousBackup.missing ? { previousBackupMissing: previousBackup.missing } : {}),
     workCount: backup.database.works.length,
     coverCount: coverPathMap.size
   };
@@ -3507,16 +3524,29 @@ async function handleApi(req, res, url) {
     }
 
     if (req.method === "GET" && parts.length === 2) {
-      const payload = await buildBackupPayload();
+      const payload = await buildBackupPayload({ allowMissing: url.searchParams.get("allowMissing") === "1" });
       return sendDownload(res, {
         mime: "application/json; charset=utf-8",
-        buffer: Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8"),
+        buffer: Buffer.from(serializeBackup(payload), "utf8"),
         fileName: `${brand.name.default}-backup-${backupTimestamp()}.json`
       });
     }
 
+    if (req.method === "GET" && parts.length === 4 && parts[2] === "files") {
+      let name;
+      try { name = decodeURIComponent(parts[3]); } catch { return sendError(res, "NOT_FOUND"); }
+      if (!SAFETY_BACKUP_PATTERN.test(name) && !LEGACY_SAFETY_BACKUP_PATTERN.test(name)) return sendError(res, "NOT_FOUND");
+      try {
+        const buffer = await fsp.readFile(path.join(runtime().directory, "backups", name));
+        return sendDownload(res, { mime: "application/json; charset=utf-8", buffer, fileName: name });
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        return sendError(res, "NOT_FOUND");
+      }
+    }
+
     if (req.method === "POST" && parts.length === 3 && parts[2] === "restore") {
-      const body = await readBody(req, BACKUP_MAX_BYTES, "BACKUP_TOO_LARGE");
+      const body = await readBody(req, BACKUP_MAX_BYTES, backupTooLarge());
       const result = await restoreBackupPayload(body, req.user.kind === "local-dev" ? undefined : req.user.id);
       return sendJson(res, 200, { ok: true, ...result });
     }

@@ -113,6 +113,19 @@ test("hosted email sessions, private libraries, and a server-provisioned adminis
   const serialized = JSON.stringify(await backup.json());
   assert.match(serialized, /Existing owner manuscript/);
   assert.doesNotMatch(serialized, /Writer's private manuscript/);
+
+  const writerBackup = await call("/api/backup", { cookie: writer });
+  assert.equal(writerBackup.status, 200);
+  const restored = await call("/api/backup/restore", { method: "POST", cookie: writer, body: await writerBackup.json() });
+  assert.equal(restored.status, 200);
+  const { previousBackup } = await restored.json();
+  const rollbackUrl = `/api/backup/files/${encodeURIComponent(previousBackup)}`;
+  const rollback = await call(rollbackUrl, { cookie: writer });
+  assert.equal(rollback.status, 200);
+  assert.deepEqual((await rollback.json()).database.works.map((work) => work.id), [writerWork.id]);
+  assert.equal((await call(rollbackUrl, { cookie: owner })).status, 404);
+  assert.equal((await call(rollbackUrl)).status, 401);
+
   assert.equal((await (await call("/api/auth/admin/accounts", { cookie: owner })).json()).accounts.length, 2);
   assert.equal((await call(`/api/auth/admin/accounts/${identities['writer@example.com']}`, { method: "PATCH", cookie: owner, body: { suspended: true } })).status, 200);
   assert.equal((await call("/api/works", { cookie: writer })).status, 401);

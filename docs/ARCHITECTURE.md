@@ -55,6 +55,10 @@ server.js                 路由、静态文件、AI 服务编排
 
 设定库的 `characters` 与 `relationships` 使用可解析的文本约定：人物每行以“姓名：身份｜目标：…｜秘密：…｜成长弧：…”开头；关系每行使用“甲 -> 乙：关系｜状态：…｜矛盾：…”。前端的结构化人物卡、关系卡和箭头图都只从当前作品这两个字段构建，避免跨作品或泛化名称造成错误节点。设定库顶部的“从梗概到正文”路线根据梗概、设定、人物关系、章节规划和正文状态计算 5 步完成度；质量检查的每项问题带有前端导航动作，可将用户定位到项目梗概、人物关系、时间线或设定库字段。`chapter.planning` 保存当前章节的目标、场景、出场人物、冲突和钩子，时间线看板按章节状态展示这些数据；章节列表可通过 `PATCH /api/works/:id/chapters/:chapterId` 重命名，并可通过同一路径的 `DELETE` 删除，允许作品暂时没有章节。
 
+备份遍历当前章节、回收站章节和历史快照中的本地插图，同时收集封面历史。恢复时以图片内容的 SHA-256 和扩展名确定文件名，同步改写 Markdown、富文本图片和历史快照中的引用。导出和导入的成品上限均为 64 MiB，图片总量上限为 40 MiB。旧版 `motai-backup` 格式仍可导入。
+
+完整导出发现缺失文件时返回 `BACKUP_FILES_UNAVAILABLE` 及文件清单。作者可用 `allowMissing=1` 下载可读内容，其中 `missing` 记录缺失项。恢复操作先为原作品库生成独立回退包，缺失历史时保留仍可打开的版本和正文。作品库提交仍采用存储修订号作并发检查。
+
 ## HTTP 接口
 
 | 方法 | 路径 | 用途 |
@@ -66,6 +70,7 @@ server.js                 路由、静态文件、AI 服务编排
 | `GET` | `/api/works/:id/export?format=...` | 导出 Markdown、TXT、HTML、Word 或 PDF |
 | `GET` | `/api/backup` | 导出完整作品库、本地封面和章节插图的备份包，不含 API Key |
 | `GET` | `/api/backup/status` | 查询本地自动备份数量、保留策略和最后一次快照 |
+| `GET` | `/api/backup/files/:name` | 下载当前账户的自动或恢复前快照 |
 | `POST` | `/api/backup/restore` | 校验并恢复备份包，自动保留恢复前快照 |
 | `POST` | `/api/works/:id/story-bible/generate` | 生成设定库 |
 | `POST` | `/api/works/:id/story-bible/check` | 检查设定完整度、章节可执行性、题材一致性和人物关系格式 |

@@ -149,7 +149,7 @@ function mergeHunks(chapter, hunks, ids) {
   for (const h of [...chosen].reverse()) delta = replaceRange(delta, h, h.after);
   return delta;
 }
-function createWorkspaceService(store, directory) {
+function createWorkspaceService(store, directory, onSaved = () => {}) {
   const historyDir = path.join(directory, "history");
   async function snapshot(work, chapter, source, name = "") {
     const last = chapter.revisions?.at(-1);
@@ -170,7 +170,7 @@ function createWorkspaceService(store, directory) {
     return result.chapter;
   }
   async function mutate(workId, chapterId, baseRevision, fn) {
-    return store.transactWork(workId, async work => {
+    const saved = await store.transactWork(workId, async work => {
       upgradeWork(work);
       const chapter = chapterId ? work.chapters.find(c => c.id === chapterId) : null;
       if (chapterId && !chapter) fail("CHAPTER_NOT_FOUND");
@@ -180,6 +180,8 @@ function createWorkspaceService(store, directory) {
       if (chapter) chapter.updatedAt = nowIso();
       return result || { work, chapter };
     });
+    onSaved();
+    return saved;
   }
   return { snapshot, readSnapshot, mutate, historyDir };
 }

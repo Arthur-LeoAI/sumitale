@@ -54,10 +54,36 @@ test("a backup file restores the library after confirmation", async ({ page, req
   await page.getByTestId("settings-backup-file").setInputFiles({ name: "library.json", mimeType: "application/json", buffer: backup });
   await expect(page.getByTestId("settings-backup-message")).toHaveAttribute("data-kind", "ok");
   expect((await storedWork(request, workId)).title).toBe("Kept by the backup");
+  const rollbackLink = page.getByRole("link", { name: "Download backup made before restore" });
+  const rollback = await request.get(await rollbackLink.getAttribute("href"));
+  expect(rollback.ok()).toBeTruthy();
+  expect((await rollback.json()).database.works.some(work => work.id === workId)).toBeTruthy();
 
   // A file that is not a backup is refused without touching the library.
   await page.getByTestId("settings-backup-file").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from("not json") });
   await expect(page.getByTestId("settings-backup-message")).toHaveAttribute("data-kind", "error");
+});
+
+test("a writer can download readable material when the backup reports missing history", async ({ page }) => {
+  await page.route(/\/api\/backup(?:\?.*)?$/, async (route) => {
+    const missing = { historyIds: ["revision_missing"], imageNames: ["cover-missing.png"] };
+    if (new URL(route.request().url()).searchParams.get("allowMissing") === "1") {
+      await route.fulfill({ json: { format: "sumitale-backup", missing } });
+      return;
+    }
+    await route.fulfill({ status: 409, json: { error: { code: "BACKUP_FILES_UNAVAILABLE", params: missing } } });
+  });
+  await page.goto("/app/settings");
+  await page.getByTestId("settings-backup-download").click();
+  const warning = page.getByTestId("backup-missing");
+  await expect(warning).toContainText("revision_missing");
+  await expect(warning).toContainText("cover-missing.png");
+  const pending = page.waitForEvent("download");
+  await warning.getByRole("button", { name: "Download readable material" }).click();
+  expect((await pending).suggestedFilename()).toBe("sumitale-backup.json");
+  const errors = pageErrors.get(page);
+  const expected = errors.findIndex(message => message.includes("status of 409"));
+  if (expected >= 0) errors.splice(expected, 1);
 });
 
 test("a manuscript is previewed, imported as an English story and opens in Write", async ({ page, request }) => {

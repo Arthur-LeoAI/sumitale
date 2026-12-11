@@ -1,7 +1,7 @@
 "use strict";
 function taskErrorText(task) { return task.errorCode ? describeServerError({ code: task.errorCode, params: task.errorParams, message: task.message }) : (task.message || ""); }
 const betaStatus = value => ({ planned: "待写", draft: "草稿", done: "已完成", queued: "排队中", generating: "生成中", checking: "审校中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" })[value] || value;
-let activeSceneId = "", activeTaskId = "";
+let activeTaskId = "";
 const betaBody = () => document.querySelector("#betaBody");
 const betaMessage = message => { let el = document.querySelector("#betaMessage"); if (!el) { el = document.createElement("p"); el.id = "betaMessage"; betaBody().prepend(el); } el.textContent = message; };
 const field = (name, label, value = "", type = "text") => `<label>${escapeHtml(label)}<input name="${name}" type="${type}" value="${escapeHtml(value ?? "")}"></label>`;
@@ -47,7 +47,7 @@ async function showBeta(type) {
     document.querySelector("#addVolume").onclick = async () => { const title = prompt("分卷名称"); if (!title) return; await request(`${root}/plan`, { method: "PATCH", body: JSON.stringify({ baseRevision: work.structureRevision, volumes: [...work.volumes, { title }] }) }); await refreshBetaWork(); await showBeta("scenes"); };
     document.querySelector("#sceneList").innerHTML = scenes.map((s, i) => `<div class="beta-row"><strong>${escapeHtml(s.title)}</strong> · ${escapeHtml(betaStatus(s.status))} ${s.needsRelocation ? "需要重新定位" : ""}<p>${escapeHtml(s.goal || "未填写目标")}</p><button data-edit="${i}" class="quiet-button">编辑</button><button data-use="${i}" class="primary-button">在此场景写作</button><button data-up="${i}" class="quiet-button">上移</button></div>`).join("");
     betaBody().querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editScene(scenes[+b.dataset.edit]));
-    betaBody().querySelectorAll("[data-use]").forEach(b => b.onclick = () => { const s = scenes[+b.dataset.use]; if (s.needsRelocation) return betaMessage("请先编辑并重新定位此场景。"); activeSceneId = s.id; state.editorSelection = { index: s.start, length: s.end - s.start }; state.quill.setSelection(s.start, s.end - s.start); document.querySelector("#targetWords").value = s.targetCharacters; closeDialog("betaDialog"); openEditorAi(s.end > s.start ? "custom" : "continue"); });
+    betaBody().querySelectorAll("[data-use]").forEach(b => b.onclick = () => { const s = scenes[+b.dataset.use]; if (s.needsRelocation) return betaMessage("请先编辑并重新定位此场景。"); state.editorSelection = { index: s.start, length: s.end - s.start }; state.quill.setSelection(s.start, s.end - s.start); document.querySelector("#targetWords").value = s.targetCharacters; closeDialog("betaDialog"); openEditorAi("custom", s.id); });
     betaBody().querySelectorAll("[data-up]").forEach(b => b.onclick = async () => { const i = +b.dataset.up; if (!i) return; [scenes[i - 1], scenes[i]] = [scenes[i], scenes[i - 1]]; await request(`${root}/chapters/${chapter.id}/scenes`, { method: "PATCH", body: JSON.stringify({ baseRevision: chapter.revision, structureRevision: work.structureRevision, scenes }) }); await refreshBetaWork(); await showBeta("scenes"); });
   } else if (type === "trash") {
     betaBody().innerHTML = '<button id="trashCurrent" class="quiet-button">当前章节移入回收站</button>' + work.deletedChapters.map(c => `<div class="beta-row">${escapeHtml(c.title)}<button data-restore-chapter="${c.id}" class="quiet-button">恢复</button></div>`).join("");
@@ -96,7 +96,7 @@ document.addEventListener("click", async e => {
   } catch(error) { showToast(error.message); }
 });
 async function betaGenerate(body) {
-  const { task } = await request("/api/tasks", { method: "POST", body: JSON.stringify({ ...body, requestId: crypto.randomUUID(), baseRevision: currentChapter().revision, sceneId: currentChapter().scenes?.some(s => s.id === activeSceneId) ? activeSceneId : "", autoRewrite: document.querySelector("#autoRewrite").checked }) });
+  const { task } = await request("/api/tasks", { method: "POST", body: JSON.stringify({ ...body, requestId: crypto.randomUUID(), baseRevision: currentChapter().revision, autoRewrite: document.querySelector("#autoRewrite").checked }) });
   if (task.status === "completed") return task.result;
   activeTaskId = task.id;
   return new Promise((resolve, reject) => {
@@ -108,7 +108,7 @@ async function betaGenerate(body) {
       if (["completed", "failed", "cancelled", "interrupted"].includes(t.status)) {
         closed = true; stream.close(); clearInterval(timer); activeTaskId = "";
         if (t.status === "completed") resolve(t.result);
-        else { const error = new Error(taskErrorText(t) || "任务中断"); error.status = t.errorStatus || (t.status === "failed" ? 500 : 409); reject(error); }
+        else { const error = new Error(taskErrorText(t) || "任务中断"); error.code = t.errorCode; error.status = t.errorStatus || (t.status === "failed" ? 500 : 409); reject(error); }
       }
     }
     stream.addEventListener("task", e => done(JSON.parse(e.data)));

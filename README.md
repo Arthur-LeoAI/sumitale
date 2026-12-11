@@ -13,6 +13,8 @@ If another window saves the same chapter first, the writing desk keeps your edit
 
 For a continuation or rewrite, Sumitale uses the current manuscript, approved canon, and recent chapter summaries as context. It checks the result for continuity issues and surfaces conflicts for review. You decide which suggested text to merge and which new facts to add to canon.
 
+Set a viewpoint character and story-time index in **Write → Scenes**, then place the scene in the manuscript. Generation uses this context when its target identifies one scene. If the selection crosses scenes or an anchor needs repair, the assistant asks before generating with chapter context alone. The brief and writing assistant use the current chapter order to tell whether a setup is pending or pays off in that chapter.
+
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.
 
 In **Settings → Backup**, you can download a portable library backup with chapter history, covers, and chapter images. If files are missing, download the readable material and check the missing-files list. A restore offers a download of the library it replaced.

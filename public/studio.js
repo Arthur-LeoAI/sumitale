@@ -57,6 +57,7 @@ const state = {
   pendingChapterEdits: new Map(),
   editorSaveTimer: null,
   editorSelection: null,
+  editorAiSceneId: "",
   aiEditResult: null,
   editorRevision: 0,
   aiAccepting: false,
@@ -499,18 +500,19 @@ function initQuill() {
     scheduleChapterSave("richContent");
   });
   state.quill.on("selection-change", (range) => {
+    if (range) state.editorSelection = range;
     if (!range || range.length <= 0) {
-      state.editorSelection = range;
       $("#selectionTools").classList.add("hidden");
       return;
     }
-    state.editorSelection = range;
     positionSelectionTools(range);
   });
   state.quillReady = true;
 }
 
 function showSavedProse(chapter) {
+  state.editorSelection = null;
+  state.editorAiSceneId = "";
   const wasSuppressingEditorEvents = state.suppressEditorEvents;
   state.suppressEditorEvents = true;
   const rich = chapter.richContent?.ops ? chapter.richContent : { ops: [{ insert: `${chapter.content || ""}\n` }] };
@@ -621,7 +623,7 @@ async function addChapter() {
   showToast("已新建章节");
 }
 
-function openEditorAi(mode = "") {
+function openEditorAi(mode = "", sceneId = "") {
   const chapter = currentChapter();
   if (!state.work || !chapter || !state.quill) {
     showToast("请先打开作品并新建章节。");
@@ -629,6 +631,7 @@ function openEditorAi(mode = "") {
   }
   const range = state.editorSelection || state.quill.getSelection() || { index: state.quill.getLength() - 1, length: 0 };
   state.editorSelection = range;
+  state.editorAiSceneId = sceneId;
   const hasSelection = range.length > 0;
   const requestedMode = mode === "ask" || !mode ? (hasSelection ? "custom" : "continue") : mode;
   $("#editorAiMode").value = requestedMode;
@@ -685,15 +688,24 @@ async function generateEditorAiDraft() {
   clearEditorAiDiagnostics();
   $("#editorAiBody").innerHTML = "<p>AI 正在阅读当前章节、创作资料和你的指令…</p>";
   try {
-    const payload = await betaGenerate({
-        workId: requestedWorkId,
-        chapterId: chapter.id,
-        mode,
-        instruction: `${instruction}\n目标约 ${Number($("#targetWords").value) || 800} 字。`,
-        selectedText,
-        range: applyRange,
-        baseChapterUpdatedAt: chapter.updatedAt || ""
-    });
+    const input = {
+      workId: requestedWorkId,
+      chapterId: chapter.id,
+      mode,
+      instruction: `${instruction}\n目标约 ${Number($("#targetWords").value) || 800} 字。`,
+      selectedText,
+      range: applyRange,
+      sceneId: mode === "continue" ? "" : state.editorAiSceneId,
+      baseChapterUpdatedAt: chapter.updatedAt || ""
+    };
+    let payload;
+    try {
+      payload = await betaGenerate(input);
+    } catch (error) {
+      if (!isCurrent() || !["SCENE_CONTEXT_AMBIGUOUS", "SCENE_NEEDS_RELOCATION"].includes(error.code)
+        || !confirm(`${error.message}\n\n要仅用章节资料生成，暂不使用场景的时间和视角吗？`)) throw error;
+      payload = await betaGenerate({ ...input, chapterWide: true });
+    }
     if (!isCurrent()) return;
     const generation = payload.generation || {};
     const canAccept = payload.canAccept !== false;

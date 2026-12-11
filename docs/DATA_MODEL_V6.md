@@ -29,7 +29,7 @@ Reading v5 data adds the empty collections and the new entity fields, gives miss
 
 ## How the objects reach the consistency checks
 
-`deriveCanonFacts(work)` turns the objects into facts on every read; they are never stored, so they cannot drift from their source. `continuityFacts(work)` (stored facts + derived facts) is what the writing context and the chapter review select from.
+`deriveCanonFacts(work, chapterId)` derives facts from the current objects. The writing context and chapter review select from these and the stored facts via `continuityFacts(work, chapterId)`. A setup becomes visible from its planting chapter. The brief and writing context use the current chapter order and the chapter of any event anchor to describe the payoff. A payoff with no chapter returns neutral wording for chapter generation. Calls that omit `chapterId` retain the whole-story status.
 
 | Object | Derived fact | Notes |
 |---|---|---|

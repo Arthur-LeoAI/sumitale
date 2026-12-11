@@ -53,7 +53,7 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - TLS: `DATABASE_SSL` = `verify` (default for remote hosts), `no-verify` or `off` (default for this computer). `DATABASE_CA_FILE` = a certificate to trust, such as the one in the Supabase database settings. `DATABASE_POOL_SIZE` (default 5).
 - Check the connection without changing anything: `node --env-file=<path to .env.local> scripts/check-database.cjs` (or `npm run check:database` where `.env.local` is in the working directory). It never prints the connection string.
 - Tables are created on first use from `src/migrations/*.sql`, in the schema `novel_studio` (not `public`, which Supabase publishes through its REST API), with row level security on and no access for Supabase's API roles. Story data is stored as `json`, not `jsonb`, so that key order survives a round trip.
-- Known limits: every write takes one lock row (`storeRevision`), so writes run one at a time, as with the file. Chapter history snapshots, covers and wallpapers are still files under `DATA_DIR`; on a server they need persistent disk or object storage (not done). Stories in an existing `data/db.json` are not copied over; use Settings → backup download, then restore after switching.
+- Every write takes one lock row (`storeRevision`). Chapter history, images, wallpapers, and server backups live alongside `DATA_FILE`. For migration from a JSON library into PostgreSQL, download a library backup and restore it into the new library.
 
 ## Render preview
 
@@ -61,7 +61,17 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - For an existing Render service, set `SUMITALE_AUTH_MODE=supabase` and add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. In Supabase Auth, use the public site as the Site URL, allow its exact `/auth/callback` URL, and enable email confirmations. [Configure custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) to send real registration confirmations to visitors outside the Supabase team.
 - Create the administrator in Supabase Authentication → Users and set `SUMITALE_ADMIN_USER_ID` to that user's UUID on Render. The administrator uses the same login page as other writers. That account opens the previous private library and can suspend or restore access for signed-in accounts. Registration through Sumitale creates ordinary accounts with their own works, tasks, usage and backups.
 - In hosted account mode the homepage is public. Creating or importing a story, opening the sample, or following a private workspace link asks the visitor to sign in. The homepage keeps the requested action in that browser tab until sign-in, and the server only accepts return links inside the workspace.
-- Render checks `/healthz` for the built frontend and PostgreSQL connectivity. Text and generation records persist in Supabase. The preview's local files, including covers, wallpapers, and chapter history snapshots, are ephemeral on the free plan.
+- Render checks `/healthz` for the built frontend and PostgreSQL connectivity. Text and generation records persist in Supabase. Treat the free preview's file storage as temporary.
+
+## Hosted manuscript files
+
+Use a Render web service with a persistent disk for a single-instance installation. Mount it at `/var/data/sumitale` and set `DATA_FILE=/var/data/sumitale/db.json`. PostgreSQL remains the source of story and account records. The path sets the root for history, covers, backups, wallpapers, and each account's separate files. The service needs a plan that supports persistent disks. Keep encrypted copies of library exports or synchronized storage snapshots outside the service and its disk. [Render persistent disks](https://render.com/docs/disks)
+
+1. Before replacing a running instance, pause writes and take a PostgreSQL backup and an independent file export or archive. Record the deployed SHA, database backup identifier, file archive checksum, and time. Prioritize existing in-instance files before changing the deployment, because replacing a free instance can discard them.
+2. With the old files staged on the migration machine and the new disk mounted, run `node scripts/migrate-library-files.cjs /path/to/old/data /var/data/sumitale`. Both directories must exist. Retain the output securely with the migration record. It contains the file count and SHA-256 for each path. A second run verifies the same files and reports them as unchanged. Investigate any differing destination file before continuing.
+3. Before allowing writes, check a normal account and the administrator. Open a cover, an illustration in a chapter, a named history version, and the newest backup. Deploy a fresh application instance with the same database and mounted disk and repeat those reads.
+4. Restore the independent export in a separate empty environment and repeat the reads from a browser. Compare the recovered chapter text and image checksums with the source. Record elapsed time and the last saved revision recovered. Repeat the export from the restored environment and check that it can be imported again.
+5. To roll back, keep writes paused, redeploy the previous app SHA with the recorded database and file roots, and rerun the reads before reopening the service. Restore a database snapshot and its matching file archive together if stored data itself needs to be rolled back.
 
 ## Future desktop integration
 

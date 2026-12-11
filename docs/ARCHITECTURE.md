@@ -58,6 +58,9 @@ server.js                 路由、静态文件、AI 服务编排
 `chapter.revision` 同时校验正文和可编辑章卡字段。旧客户端仍可同时发送章名和正文，旧版本请求收到 409。两个工作台仅提交编辑过的字段。作者明确替换另一窗口的正文时，`preservePreviousContent` 在同一个章节保存操作中保留旧正文版本。大纲页采用保存响应中的完整章节列表和 `structureRevision`，后续排序使用该结构版本。场景规划仍比较结构版本，简报排除项仍由 `canonRevision` 反映。只有正文变化会使已有章节记忆因正文过期而失效。
 
 构思草案采纳时逐项检查生成时的 `before`，撤销时检查当前值与本次写入的 `after`，以及后续提案对同一字段的写入。冲突返回 `PROPOSAL_FIELD_CONFLICT`，`params.fields` 列出字段键。可用 `sectionKeys` 另发请求，只撤销选定的未冲突字段。新采纳记录以当时的作品 `rowVersion` 确定顺序，旧记录回退到 `appliedAt`。已有章节版本和生成记录继续读取原版本号，无需数据库迁移。
+备份遍历当前章节、回收站章节和历史快照中的本地插图，同时收集封面历史。恢复时以图片内容的 SHA-256 和扩展名确定文件名，同步改写 Markdown、富文本图片和历史快照中的引用。导出和导入的成品上限均为 64 MiB，图片总量上限为 40 MiB。旧版 `motai-backup` 格式仍可导入。
+
+完整导出发现缺失文件时返回 `BACKUP_FILES_UNAVAILABLE` 及文件清单。作者可用 `allowMissing=1` 下载可读内容，其中 `missing` 记录缺失项。恢复操作先为原作品库生成独立回退包，缺失历史时保留仍可打开的版本和正文。作品库提交仍采用存储修订号作并发检查。
 
 ## HTTP 接口
 
@@ -70,6 +73,7 @@ server.js                 路由、静态文件、AI 服务编排
 | `GET` | `/api/works/:id/export?format=...` | 导出 Markdown、TXT、HTML、Word 或 PDF |
 | `GET` | `/api/backup` | 导出完整作品库、本地封面和章节插图的备份包，不含 API Key |
 | `GET` | `/api/backup/status` | 查询本地自动备份数量、保留策略和最后一次快照 |
+| `GET` | `/api/backup/files/:name` | 下载当前账户的自动或恢复前快照 |
 | `POST` | `/api/backup/restore` | 校验并恢复备份包，自动保留恢复前快照 |
 | `POST` | `/api/works/:id/story-bible/generate` | 生成设定库 |
 | `POST` | `/api/works/:id/story-bible/check` | 检查设定完整度、章节可执行性、题材一致性和人物关系格式 |

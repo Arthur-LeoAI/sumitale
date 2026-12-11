@@ -308,6 +308,7 @@
     "history": "历史"
   },
   "assist": {
+    "confirmChapterContext": "要仅用章节资料生成，暂不使用场景的时间和视角吗？",
     "what": "要我做什么？",
     "modes": {
       "scene": "把我讲的写成一场戏",
@@ -410,6 +411,8 @@
     "place": "在正文中的位置：先选中那段文字，再点按钮。",
     "needsPlace": "这个场景周围的正文已改动，请重新选中它对应的文字。",
     "useSelection": "使用选中的文字",
+    "noPov": "稍后选择",
+    "unavailablePov": "该人物不可用",
     "status": {
       "planned": "计划中",
       "draft": "已起草",
@@ -425,6 +428,8 @@
       "location": "地点",
       "participants": "出场人物",
       "timeLabel": "时间",
+      "storyTime": "故事时间序号",
+      "pov": "视角人物",
       "flashback": "以倒叙呈现",
       "status": "状态"
     }
@@ -682,6 +687,7 @@
     "AI_COVER_TOO_LARGE": "生成的封面图片过大，无法加入书名排版。请更换较小尺寸后重试。",
     "WORK_UPDATED_ELSEWHERE": "作品已在其他窗口更新，未保存内容仍保留。",
     "SCENE_NEEDS_RELOCATION": "场景需要重新定位后才能生成。",
+    "SCENE_CONTEXT_AMBIGUOUS": "目标正文无法定位到唯一场景。请移动光标或重新选择场景内的文字。",
     "BACKUP_HISTORY_INVALID": "备份中的章节历史引用无效。",
     "AI_DAILY_LIMIT_REACHED": "今日 AI 用量已达到上限，请在用量面板查看。",
     "PLAIN_ACCOUNT_REQUIRED": "请先用自己的话讲讲这场戏里发生了什么。",
@@ -711,6 +717,7 @@
     },
     "reasons": {
       "named": "本章提到",
+      "pov": "本章视角人物",
       "event": "参与本章的事件",
       "between": "两人都在场",
       "always": "故事的规则",

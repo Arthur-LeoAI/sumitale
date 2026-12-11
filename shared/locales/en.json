@@ -313,6 +313,7 @@
     "history": "History"
   },
   "assist": {
+    "confirmChapterContext": "Generate using the chapter context without a scene's time or point of view?",
     "what": "What should I do?",
     "modes": {
       "scene": "Write a scene from my account",
@@ -416,6 +417,8 @@
     "place": "Where in the chapter: select the passage, then use the button.",
     "needsPlace": "The text around this scene changed. Select its passage again.",
     "useSelection": "Use the selected text",
+    "noPov": "Choose later",
+    "unavailablePov": "Character unavailable",
     "status": {
       "planned": "Planned",
       "draft": "Drafted",
@@ -431,6 +434,8 @@
       "location": "Where",
       "participants": "Who is there",
       "timeLabel": "When",
+      "storyTime": "Story time index",
+      "pov": "Point-of-view character",
       "flashback": "Told as a flashback",
       "status": "Status"
     }
@@ -693,6 +698,7 @@
     "AI_COVER_TOO_LARGE": "The generated cover is too large to add the title. Choose a smaller size and try again.",
     "WORK_UPDATED_ELSEWHERE": "This story was updated in another window. Your unsaved content is kept.",
     "SCENE_NEEDS_RELOCATION": "This scene has to be placed in the text again before generating.",
+    "SCENE_CONTEXT_AMBIGUOUS": "The target text does not belong to one scene. Move the cursor or select text within a scene.",
     "BACKUP_HISTORY_INVALID": "A chapter history reference in the backup is not valid.",
     "AI_DAILY_LIMIT_REACHED": "Today's AI usage limit has been reached. See the usage panel.",
     "PLAIN_ACCOUNT_REQUIRED": "Tell me what happens in the scene first, in your own words.",
@@ -722,6 +728,7 @@
     },
     "reasons": {
       "named": "named in this chapter",
+      "pov": "a point of view in this chapter",
       "event": "takes part in an event here",
       "between": "both are here",
       "always": "a rule of the story",

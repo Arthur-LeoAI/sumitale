@@ -58,11 +58,11 @@ function buildSceneBrief(work, chapterId) {
   if (!chapter) return null;
   const english = work.language === "en";
   const canon = normalizeCanonObjects(work.canon);
-  const facts = new Map(deriveCanonFacts(work).map((fact) => [fact.id, fact]));
+  const facts = new Map(deriveCanonFacts(work, chapter.id).map((fact) => [fact.id, fact]));
   const haystack = chapterText(chapter);
   const entities = new Map(canon.entities.map((entity) => [entity.id, entity]));
+  const viewpointIds = new Set((chapter.scenes || []).filter(scene => scene?.povId && !scene.needsRelocation).map(scene => scene.povId));
   const toldHere = canon.events.filter((event) => event.chapterId === chapter.id);
-  const chapterIndex = new Map(chapters.map((item, index) => [item.id, index]));
 
   const item = (factId, label, detail, reason, extra = {}) => ({
     factId: facts.has(factId) ? factId : "",
@@ -74,6 +74,7 @@ function buildSceneBrief(work, chapterId) {
   });
 
   const reasonFor = (entity) => {
+    if (viewpointIds.has(entity.id)) return "pov";
     if (mentions(haystack, [entity.name, ...entity.aliases], english)) return "named";
     return toldHere.some((event) => event.participantIds.includes(entity.id) || event.locationId === entity.id) ? "event" : "";
   };
@@ -103,16 +104,15 @@ function buildSceneBrief(work, chapterId) {
     .map((entity) => item(derivedFactId("entity", entity.id), entity.name, facts.get(derivedFactId("entity", entity.id))?.value || entity.summary, "always", { entityId: entity.id }));
 
   // Threads: what happens here, setups still open by now, and setups paid off here.
-  const anchorIndex = (anchor) => {
-    if (!anchor) return -1;
-    const id = anchor.kind === "chapter" ? anchor.id : canon.events.find((event) => event.id === anchor.id)?.chapterId;
-    return chapterIndex.has(id) ? chapterIndex.get(id) : -1;
-  };
   const threads = [
     ...toldHere.map((event) => item(derivedFactId("event", event.id), event.title, event.summary, "happens", { eventId: event.id })),
-    ...canon.setups
-      .filter((setup) => setup.status === "open" && anchorIndex(setup.plantedIn) >= 0 && anchorIndex(setup.plantedIn) <= order)
-      .map((setup) => item(derivedFactId("setup", setup.id), setup.description, "", anchorIndex(setup.paidOffIn) === order ? "payoff" : "open", { setupId: setup.id }))
+    ...canon.setups.flatMap((setup) => {
+      const factId = derivedFactId("setup", setup.id);
+      const phase = facts.get(factId)?.setupPhase;
+      return phase === "open" || phase === "payoff"
+        ? [item(factId, setup.description, "", phase, { setupId: setup.id })]
+        : [];
+    })
   ];
 
   // Every other card is also given to the assistant; listed so the brief shows

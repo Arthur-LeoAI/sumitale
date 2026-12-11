@@ -32,7 +32,7 @@ const { accountPagePath, createHostedAuth } = require("./src/hosted-auth");
 const { createTaskService, taskContext } = require("./src/tasks");
 const { createBetaApi } = require("./src/beta-api");
 const { normalizeTemporalFact, selectTemporalFacts, invalidateDependencies, classifyConflict, adjudicateConflict } = require("./src/temporal");
-const { createWorkspaceService, upgradeWorkspace, normalizeScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, fail } = require("./src/workspace");
+const { createWorkspaceService, upgradeWorkspace, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, fail } = require("./src/workspace");
 const {
   PROVIDERS,
   applyDeepSeekThinking,
@@ -2332,8 +2332,9 @@ function parseJsonObject(text) {
 }
 
 function continuityContextText(context, english = false) {
+  const label = (fact) => [fact.strength, fact.scope === "belief" ? (english ? "viewpoint character's belief" : "视角人物的认知") : ""].filter(Boolean).join(english ? ", " : "，");
   if (english) {
-    const facts = context.canonFacts.map((fact) => `- [${fact.strength}] ${fact.predicate}: ${fact.value || fact.objectId}`).join("\n");
+    const facts = context.canonFacts.map((fact) => `- [${label(fact)}] ${fact.predicate}: ${fact.value || fact.objectId}`).join("\n");
     const memories = context.chapterMemories.map((memory) => `- Chapter ${memory.chapterOrder + 1}: ${memory.summary}${memory.timeLabel ? ` (when: ${memory.timeLabel})` : ""}`).join("\n");
     return [
       "Established facts (hard: must not be broken; soft: keep where possible):",
@@ -2342,7 +2343,7 @@ function continuityContextText(context, english = false) {
       memories || "- No chapter summaries yet"
     ].join("\n");
   }
-  const facts = context.canonFacts.map((fact) => `- [${fact.strength}] ${fact.predicate}：${fact.value || fact.objectId}`).join("\n");
+  const facts = context.canonFacts.map((fact) => `- [${label(fact)}] ${fact.predicate}：${fact.value || fact.objectId}`).join("\n");
   const memories = context.chapterMemories.map((memory) => `- 第${memory.chapterOrder + 1}章：${memory.summary}${memory.timeLabel ? `（时间：${memory.timeLabel}）` : ""}`).join("\n");
   return [
     "已确认事实（hard 不得违反，soft 尽量保持）：",
@@ -2510,8 +2511,8 @@ async function reviewChapterTask(input) {
   if (!chapter) fail("CHAPTER_NOT_FOUND"); ensureVersion(chapter.revision, input.baseRevision);
   const task = taskContext.getStore(); if (task) { task.stage = "review"; await task.update({ status: "checking" }); }
   const context = selectContinuityContext(work, chapter.id);
-  const scene = chapter.scenes?.[0];
-  context.canonFacts = selectTemporalFacts(continuityFacts(work), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
+  const scene = chapter.scenes?.length === 1 && !chapter.scenes[0].needsRelocation ? chapter.scenes[0] : null;
+  context.canonFacts = selectTemporalFacts(continuityFacts(work, chapter.id), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
   const analysis = await analyzeGeneratedText(work, { ...chapter, content: "" }, chapter.content, context);
   task?.signal.throwIfAborted();
   return runtime().workspace.mutate(work.id, chapter.id, input.baseRevision, (w, c) => {
@@ -2541,8 +2542,7 @@ async function createConstrainedGeneration(body) {
     throw error;
   }
   if (body.baseRevision !== undefined) ensureVersion(chapter.revision, body.baseRevision);
-  const scene = body.sceneId ? chapter.scenes.find(s => s.id === body.sceneId) : null;
-  if (body.sceneId && (!scene || scene.needsRelocation)) fail("SCENE_NEEDS_RELOCATION");
+  const scene = resolveGenerationScene(chapter, body);
   if (body.baseRevision === undefined && body.baseChapterUpdatedAt && body.baseChapterUpdatedAt !== chapter.updatedAt) {
     const error = appError("CHAPTER_STALE");
     throw error;
@@ -2551,11 +2551,12 @@ async function createConstrainedGeneration(body) {
   const mode = normalizeText(body.mode) || "continue";
   if (mode === "scene" && !normalizeText(body.instruction)) fail("PLAIN_ACCOUNT_REQUIRED");
   const context = selectContinuityContext(work, chapter.id, { maxFacts: 240, recentChapterCount: 4 });
-  context.canonFacts = selectTemporalFacts(continuityFacts(work), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
+  const facts = continuityFacts(work, chapter.id);
+  context.canonFacts = selectTemporalFacts(facts, { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
   // Facts the writer left out: named in the request, or unticked in the chapter's brief. Hard facts always stay.
   const excludeFactIds = Array.isArray(body.excludeFactIds) ? body.excludeFactIds : Array.isArray(chapter.briefExcluded) ? chapter.briefExcluded : [];
   // Judged by each fact's own strength: selection softens facts without a place in story time.
-  const hardFactIds = new Set(continuityFacts(work).filter(f => f.strength === "hard").map(f => f.id));
+  const hardFactIds = new Set(facts.filter(f => f.strength === "hard").map(f => f.id));
   if (excludeFactIds.length) context.canonFacts = context.canonFacts.filter(f => !excludeFactIds.includes(f.id) || hardFactIds.has(f.id));
   context.canonFactIds = context.canonFacts.map(f => f.id);
   const baseContentHash = hashChapterContent(chapter);

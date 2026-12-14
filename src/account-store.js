@@ -24,7 +24,7 @@ function createAccountStore(getPool) {
     }
   }
 
-  async function createSession({ id, email }) {
+  async function createSession({ id, email }, { replaceAll = false } = {}) {
     return transaction(async (client) => {
       const { rows: [account] } = await client.query(`
         insert into novel_studio.accounts (id, email) values ($1, $2)
@@ -33,6 +33,7 @@ function createAccountStore(getPool) {
       if (account.suspended) return null;
       const token = randomBytes(32).toString("base64url");
       await client.query(`delete from novel_studio.account_sessions where expires_at <= now()`);
+      if (replaceAll) await client.query(`delete from novel_studio.account_sessions where account_id = $1`, [id]);
       await client.query(`insert into novel_studio.account_sessions (token_hash, account_id, expires_at)
         values ($1, $2, now() + $3 * interval '1 second')`, [hashToken(token), id, SESSION_SECONDS]);
       return token;

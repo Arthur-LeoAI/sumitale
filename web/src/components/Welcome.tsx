@@ -8,8 +8,8 @@ import { workPath } from "../sections";
 import { settingsApi, type AiConfig } from "../settingsApi";
 
 /** Opens a copy of the built-in sample story in the given language. */
-export async function openSample(language: string) {
-  const { work } = await request<{ work: { id: string } }>("/api/works/samples", { method: "POST", body: JSON.stringify({ language }) });
+export async function openSample(language: string, resumeId?: string) {
+  const { work } = await request<{ work: { id: string } }>("/api/works/samples", { method: "POST", body: JSON.stringify({ language, resumeId }) });
   return work.id;
 }
 

@@ -129,18 +129,26 @@ test("ordinary hosted accounts cannot read, exhaust or restore each other's usag
   backup.database.settings.dailyTokenLimit = 5000000;
 
   const writeFile = fs.writeFile;
+  const rename = fs.rename;
   let releaseSnapshot;
   let reachedSnapshot;
   const reached = new Promise(resolve => { reachedSnapshot = resolve; });
   const waitForSettlement = new Promise(resolve => { releaseSnapshot = resolve; });
   let gated = false;
-  t.mock.method(fs, "writeFile", async (file, ...args) => {
+  async function waitBeforePublishing(file) {
     if (!gated && typeof file === "string" && file.includes("-before-restore-")) {
       gated = true;
       reachedSnapshot();
       await waitForSettlement;
     }
+  }
+  t.mock.method(fs, "writeFile", async (file, ...args) => {
+    await waitBeforePublishing(file);
     return writeFile(file, ...args);
+  });
+  t.mock.method(fs, "rename", async (file, target) => {
+    await waitBeforePublishing(target);
+    return rename(file, target);
   });
   const overlappingRestore = call("/api/backup/restore", { cookie: a.cookie, body: backup });
   await Promise.race([reached, overlappingRestore.then(() => assert.fail("Restore completed before reaching its safety snapshot"))]);

@@ -13,6 +13,8 @@ For a continuation or rewrite, Sumitale uses the current manuscript, approved ca
 
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.
 
+Settings shows reported text usage and reserved tokens for the current Shanghai calendar day, with older days listed separately. If a conversation fails after returning text, the received part remains in the conversation. You can also view and copy saved drafts from interrupted writing tasks in Settings. Manuscript backups carry your library and leave account usage and quota settings in the server database.
+
 ## Run from source
 
 Use Node.js 24 LTS and pnpm 10. Run these commands from the repository root:

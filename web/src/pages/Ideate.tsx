@@ -27,6 +27,7 @@ interface Pending {
   userText: string;
   /** Set once the server has saved the user's message; a retry answers that message again. */
   userMessageId: string;
+  retryRequestId?: string;
   text: string;
   state: "streaming" | "failed";
   error: string;
@@ -191,7 +192,7 @@ export default function Ideate({ work }: IdeateProps) {
     setChats((current) => current?.map((item) => (item.id === chatId ? change(item) : item)) ?? current);
   }, []);
 
-  async function send(text: string, retryOf = "") {
+  async function send(text: string, retryOf = "", requestId: string = crypto.randomUUID()) {
     const content = text.trim();
     if (!content || !chat || streaming || drafting) return;
     const chatId = chat.id;
@@ -202,12 +203,14 @@ export default function Ideate({ work }: IdeateProps) {
     setInput("");
     setPending({ chatId, userText: retryOf ? "" : content, userMessageId: retryOf, text: "", state: "streaming", error: "" });
     const now = new Date().toISOString();
-    let userMessageId = "";
+    let userMessageId = retryOf;
+    let assistantMessageId = "";
     let received = "";
     try {
       await streamMessage(work.id, chatId, content, {
         onMeta: (meta) => {
           userMessageId = meta.userMessageId;
+          assistantMessageId = meta.assistantMessageId;
           patchChat(chatId, (current) => ({
             ...current,
             title: meta.chatTitle,
@@ -226,21 +229,32 @@ export default function Ideate({ work }: IdeateProps) {
           patchChat(chatId, (current) => ({ ...current, messages: [...current.messages, message] }));
           setPending(null);
         }
-      }, controller.signal, retryOf);
+      }, controller.signal, retryOf, requestId);
     } catch (cause) {
       const failure = cause instanceof StreamError ? cause : null;
-      // What had arrived before the reply was cut short is already saved by the server.
-      const partial: ChatMessage | null = failure?.partial ?? null;
-      if (partial) patchChat(chatId, (current) => ({ ...current, messages: [...current.messages, partial] }));
+      const partial: ChatMessage | null = failure?.partial ?? (received ? {
+        id: assistantMessageId || `interrupted-${Date.now()}`, role: "assistant", content: received, status: "interrupted", createdAt: now
+      } : null);
+      if (partial) patchChat(chatId, (current) => current.messages.some(message => message.id === partial.id)
+        ? current : { ...current, messages: [...current.messages, partial] });
       if (failure?.stopped) {
-        // Keep what was written before the writer pressed Stop (the server keeps it too).
-        if (!partial && received) {
-          const kept: ChatMessage = { id: `stopped-${Date.now()}`, role: "assistant", content: received, status: "interrupted", createdAt: now };
-          patchChat(chatId, (current) => ({ ...current, messages: [...current.messages, kept] }));
-        }
         setPending(null);
       } else {
-        setPending({ chatId, userText: userMessageId ? "" : content, userMessageId, text: "", state: "failed", error: errorText(t, cause) });
+        let retryRequestId = failure?.uncertain || failure?.code === "AI_REQUEST_ALREADY_HANDLED" ? requestId : undefined;
+        if (failure?.code === "AI_REQUEST_ALREADY_HANDLED" && typeof failure.params.userMessageId === "string") {
+          const stored = await ideateApi.load(work.id).catch(() => undefined);
+          const saved = stored?.chats.find(item => item.id === chatId);
+          if (saved) {
+            patchChat(chatId, () => saved);
+            if (saved.messages.some(message => message.id === failure.params.assistantMessageId && message.status === "complete")) {
+              setPending(null);
+              return;
+            }
+            userMessageId = failure.params.userMessageId;
+            retryRequestId = undefined;
+          }
+        }
+        setPending({ chatId, userText: userMessageId ? "" : content, userMessageId, retryRequestId, text: "", state: "failed", error: errorText(t, cause) });
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -265,7 +279,7 @@ export default function Ideate({ work }: IdeateProps) {
     const saved = pending.userMessageId ? chat.messages.find((message) => message.id === pending.userMessageId) : null;
     const text = saved?.content || pending.userText;
     setPending(null);
-    void send(text, saved?.id ?? "");
+    void send(text, saved?.id ?? "", pending.retryRequestId);
   }
 
   async function newChat() {

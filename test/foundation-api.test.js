@@ -296,8 +296,14 @@ test("retrying a chat turn answers the saved message instead of saving it twice"
   assert.equal(chat.messages.filter((message) => message.role === "user").length, 1);
   assert.equal(chat.messages.filter((message) => message.role === "assistant").length, 2);
 
-  // A retryOf that is not the latest user message is a normal new message.
-  await streamChat(work.id, chatId, { content: "Something new", retryOf: "message_unknown" });
+  // A stale retry must not silently submit a new, metered request.
+  const stale = await call(`/api/works/${work.id}/chats/${chatId}/messages/stream`, "POST", { content: "Something new", retryOf: "message_unknown" });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, "CHAT_RETRY_UNAVAILABLE");
+  chat = (await call(`/api/works/${work.id}/chats`)).body.chats.find((item) => item.id === chatId);
+  assert.equal(chat.messages.filter((message) => message.role === "user").length, 1);
+
+  await streamChat(work.id, chatId, { content: "Something new" });
   chat = (await call(`/api/works/${work.id}/chats`)).body.chats.find((item) => item.id === chatId);
   assert.equal(chat.messages.filter((message) => message.role === "user").length, 2);
 });

@@ -325,6 +325,30 @@ test("retrying after a reply fails does not save the question twice", async ({ p
   expect(saved.messages.filter((message) => message.role === "user")).toHaveLength(1);
 });
 
+test("retrying after losing a completed response recovers the saved exchange", async ({ page, request }) => {
+  const workId = await newStory(request, { title: "Lost response" });
+  await page.goto(`/app/works/${workId}/ideate`);
+  expectedFailures.get(page).push(409);
+  const requestIds = [];
+  await page.route("**/messages/stream", async route => {
+    requestIds.push(route.request().postDataJSON().requestId);
+    if (requestIds.length > 1) return route.continue();
+    const saved = await route.fetch();
+    expect(await saved.text()).toContain("event: done");
+    await route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+  });
+  await page.getByTestId("chat-input").fill("Recover this exchange.");
+  await page.getByTestId("chat-send").click();
+  await expect(page.getByTestId("chat-failure")).toBeVisible();
+  await page.getByTestId("chat-retry").click();
+  await expect(assistantReplies(page)).toHaveCount(1);
+  await expect(page.getByTestId("chat-failure")).toHaveCount(0);
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[1]).toBe(requestIds[0]);
+  const { chats } = await (await request.get(`/api/works/${workId}/chats`)).json();
+  expect(chats[0].messages.map(message => message.role)).toEqual(["user", "assistant"]);
+});
+
 test("someone new named in the conversation can be added to Cast after checking a draft", async ({ page, request }) => {
   const workId = await newStory(request, { title: "Capture" });
   await page.goto(`/app/works/${workId}/ideate`);

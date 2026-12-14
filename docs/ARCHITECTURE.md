@@ -55,6 +55,14 @@ server.js                 路由、静态文件、AI 服务编排
 
 设定库的 `characters` 与 `relationships` 使用可解析的文本约定：人物每行以“姓名：身份｜目标：…｜秘密：…｜成长弧：…”开头；关系每行使用“甲 -> 乙：关系｜状态：…｜矛盾：…”。前端的结构化人物卡、关系卡和箭头图都只从当前作品这两个字段构建，避免跨作品或泛化名称造成错误节点。设定库顶部的“从梗概到正文”路线根据梗概、设定、人物关系、章节规划和正文状态计算 5 步完成度；质量检查的每项问题带有前端导航动作，可将用户定位到项目梗概、人物关系、时间线或设定库字段。`chapter.planning` 保存当前章节的目标、场景、出场人物、冲突和钩子，时间线看板按章节状态展示这些数据；章节列表可通过 `PATCH /api/works/:id/chapters/:chapterId` 重命名，并可通过同一路径的 `DELETE` 删除，允许作品暂时没有章节。
 
+### AI 文本用量
+
+普通 JSON 请求和构思流式请求都先在当前账号的工作区检查预算并原子预留，报文大小加输出上限用于估计。结算时记录可用的供应商响应 ID、模型和实际 token 数。供应商缺报时保留预留并标记待核对。预留与实际用量均归到开始请求时的 `Asia/Shanghai` 自然日，跨午夜结束时仍沿用该账日。旧记录缺少账日时从合法时间戳推算，无法推算的记录单列。新图像调用单独标记，沿用独立的估算限制，图像价格和账单留待定义。
+
+构思对话以账号范围内的请求 ID 防重复。同一对话的并发回复直接返回冲突。浏览器未收到终态时使用原请求 ID，随后可读回已保存的回复。OpenAI Responses 流在明确完成事件后才标为完成，Chat Completions 流使用完成标记并检查终止原因。提前断开、HTTP 200 内的失败事件和取消会留下已收到的片段。普通写作任务保存过的草稿也可从设置页查看和复制。
+
+应用内手稿备份省略用量、额度及请求收据，新版仍读取旧备份并在恢复时保留现有账户记录。恢复使用同一份服务器数据库快照中的 `storeRevision` 校验，冲突时整个恢复请求失败，期间新结算或预留仍保留。包含用量记录在内的迁库或灾难恢复应使用完整 PostgreSQL 备份并核对计量，或在本地服务停止写入后复制原数据库文件。升级为新增 JSON 字段，无需 SQL 迁移。
+
 ## HTTP 接口
 
 | 方法 | 路径 | 用途 |
@@ -81,6 +89,8 @@ server.js                 路由、静态文件、AI 服务编排
 | `POST` | `/api/ai/write` | AI 写作 |
 | `GET/POST` | `/api/ai/config` | 读取或保存本地 AI 配置（仅服务商和对应 Key） |
 | `POST` | `/api/ai/test` | 从官方模型列表自动选择写作模型并做最小连接测试 |
+| `GET` | `/api/usage` | 按账号读取当前上海账日、历史日和无账日历史，并分别列出结算与预留 |
+| `POST` | `/api/works/:id/chats/:chatId/messages/stream` | 接收构思消息和请求 ID，以 SSE 返回增量、完成或带部分内容的失败 |
 | `POST` | `/api/works/:id/chapters/:chapterId/generations/:generationId/accept` | 校验章节版本与冲突后原子写入生成正文 |
 | `POST` | `/api/works/:id/canon-proposals/:proposalId/confirm` | 将作者勾选的事实写入 Canon |
 | `POST` | `/api/works/:id/canon-proposals/:proposalId/reject` | 拒绝事实提案 |
@@ -95,6 +105,8 @@ server.js                 路由、静态文件、AI 服务编排
 - `test/backup.test.js`：验证备份不包含 API Key、恢复保留回退快照、无效备份不破坏数据。
 - `test/prompt-context.test.js`：验证设定库、当前章节规划与连续性提示会注入 AI 请求。
 - `test/ai-context-api.test.js`：使用临时本地模拟 AI 验证设定库、正文、标题与封面接口的上下文传递。
+- `test/chat-usage.test.js`：本地 HTTP 替身验证两种文本协议、额度拒绝、流结束和异常、取消、重试、并发与跨午夜结算。
+- `test/hosted-usage.test.js`：使用 PGlite 和模拟登录验证普通账户计量隔离、旧账日兼容与手稿恢复时的并发结算保护。
 - `e2e/studio.spec.js`：浏览器流程，覆盖新版工作台的核心作品、资料草案和正文 AI 交互。
 
 所有测试只使用系统临时目录，不读取或修改真实 `data/db.json` 和 `.env.local`。

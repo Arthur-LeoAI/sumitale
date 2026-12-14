@@ -5,6 +5,7 @@ const { upgradeWork, normalizeScene, ensureVersion, transformScenes, deltaLength
 const { invalidateDependencies, normalizeTemporalFact, adjudicateConflict } = require("./temporal");
 const { chapterDerivedFactIds } = require("./canon-model");
 const { buildSceneBrief, normalizeExcluded } = require("./scene-brief");
+const { readAiUsage } = require("./ai-usage");
 function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated, readBody, sendJson, analyze, canAccept, hash, normalizeMemory, selectContext }) {
   const result = (res, value, status = 200) => { sendJson(res, status, value); return true; };
   return async function handle(req, res, url) {
@@ -36,8 +37,8 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
       if (req.method === "GET") return result(res, p[2] ? { task: await tasks.get(p[2]) } : { tasks: await tasks.list(url.searchParams.get("workId")) });
     }
     if (p[1] === "usage" && req.method === "GET") {
-      await ensureMigrated(); const usage = await store.readRecords("usage"); const entries = usage.filter(u => !url.searchParams.get("workId") || u.workId === url.searchParams.get("workId"));
-      return result(res, { entries, dailyTokenLimit: (await store.readDocument("settings", "dailyTokenLimit")) ?? 200000, totalTokens: entries.reduce((n, u) => n + (u.totalTokens || 0), 0), unknownCalls: entries.filter(u => u.totalTokens === undefined).length });
+      await ensureMigrated();
+      return result(res, await readAiUsage(store, url.searchParams.get("workId")));
     }
     if (p[1] === "imports" && req.method === "POST") {
       const body = await readBody(req, 30 * 1024 * 1024); await ensureMigrated();

@@ -931,7 +931,7 @@ async function sendChat(content, retryOf = "") {
       method: "POST",
       signal: state.chatAbortController.signal,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: text, retryOf })
+      body: JSON.stringify({ content: text, retryOf, requestId: crypto.randomUUID() })
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));

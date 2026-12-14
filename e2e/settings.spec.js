@@ -44,6 +44,42 @@ test("settings choose the writing model, test the connection and show usage", as
   await expect(page.getByTestId("settings-backup-download")).toHaveAttribute("href", "/api/backup");
 });
 
+test("usage shows Shanghai-day settlements, reservations and historical totals separately", async ({ page }) => {
+  await page.route("**/api/usage", route => route.fulfill({ json: {
+    dailyTokenLimit: 200000,
+    today: { day: "2026-03-06", settledTokens: 12, reservedTokens: 80, unknownCalls: 1 },
+    history: [{ day: "2026-03-05", settledTokens: 1000, reservedTokens: 300, unknownCalls: 1 }],
+    unassigned: { day: "", settledTokens: 0, reservedTokens: 42, unknownCalls: 1 }
+  } }));
+  await page.goto("/app/settings");
+  const today = page.getByTestId("settings-usage-total");
+  await expect(today).toHaveAttribute("data-tokens", "12");
+  await expect(today).toHaveAttribute("data-reserved", "80");
+  await expect(today).toContainText("2026-03-06 (Shanghai time)");
+  const history = page.getByTestId("settings-usage-history");
+  await history.locator("summary").click();
+  await expect(history).toContainText("2026-03-05. 1,000 text tokens settled and 300 reserved.");
+  await expect(page.getByTestId("settings-usage-unassigned")).toContainText("42 reserved");
+});
+
+test("an interrupted writing task exposes its saved text for copying", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const draft = "The bridge held until morning.\nThen the river rose.";
+  const task = { workId: "work_test", status: "interrupted", createdAt: new Date().toISOString(), errorCode: "TASK_INTERRUPTED_BY_RESTART" };
+  await page.route("**/api/tasks", route => route.fulfill({ json: { tasks: [
+    { ...task, id: "with-draft", draft }, { ...task, id: "no-draft", draft: "  " }
+  ] } }));
+  await page.goto("/app/settings");
+  await expect(page.getByTestId("settings-task")).toHaveCount(2);
+  const details = page.getByTestId("settings-task-draft");
+  await expect(details).toHaveCount(1);
+  await details.locator("summary").click();
+  await expect(details.locator("textarea")).toHaveValue(draft);
+  await details.getByTestId("settings-task-copy").click();
+  await expect(details.getByRole("status")).toHaveText("Draft copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(draft);
+});
+
 test("a backup file restores the library after confirmation", async ({ page, request }) => {
   const created = await request.post("/api/works", { data: { title: "Kept by the backup", language: "en" } });
   const workId = (await created.json()).work.id;

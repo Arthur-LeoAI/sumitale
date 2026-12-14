@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { createId, nowIso } = require("./domain");
 const { appError } = require("./errors");
+const { DEFAULT_DAILY_TOKEN_LIMIT } = require("./ai-usage");
 const { normalizeRichContent, plainTextToRichContent, richContentToMarkdown } = require("./studio");
 const clone = (x) => structuredClone(x);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -70,7 +71,7 @@ function upgradeWork(work, version = 5) {
 }
 function upgradeWorkspace(db, version = 5) {
   db.tasks ||= []; db.usage ||= []; db.imports ||= []; db.receipts ||= [];
-  db.settings ||= { dailyTokenLimit: 200000 };
+  db.settings ||= { dailyTokenLimit: DEFAULT_DAILY_TOKEN_LIMIT };
   for (const work of db.works) upgradeWork(work, version);
   return db;
 }

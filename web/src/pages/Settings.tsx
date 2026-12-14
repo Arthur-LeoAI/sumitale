@@ -111,6 +111,7 @@ function UsageSection() {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState<{ taskId: string; ok: boolean } | null>(null);
 
   useEffect(() => {
     Promise.all([settingsApi.usage(), settingsApi.tasks()])
@@ -122,30 +123,72 @@ function UsageSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function copyDraft(taskId: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied({ taskId, ok: true });
+    } catch {
+      setCopied({ taskId, ok: false });
+    }
+  }
+
   return (
     <section className="card settings-section" aria-labelledby="settings-usage" data-testid="settings-usage">
       <h2 id="settings-usage" className="caps">{t("settings.usage.heading")}</h2>
-      {usage ? (
-        <p data-testid="settings-usage-total" data-tokens={usage.totalTokens}>
-          {t("settings.usage.total", { used: formatCount(usage.totalTokens, locale), limit: formatCount(usage.dailyTokenLimit, locale) })}
-          {usage.unknownCalls ? ` ${t("settings.usage.unknown", { count: usage.unknownCalls })}` : ""}
+      {usage ? <>
+        <p data-testid="settings-usage-total" data-tokens={usage.today.settledTokens} data-reserved={usage.today.reservedTokens}>
+          {t("settings.usage.total", {
+            day: usage.today.day, used: formatCount(usage.today.settledTokens, locale),
+            reserved: formatCount(usage.today.reservedTokens, locale), limit: formatCount(usage.dailyTokenLimit, locale)
+          })}
+          {usage.today.unknownCalls ? ` ${t("settings.usage.unknown", { count: usage.today.unknownCalls })}` : ""}
         </p>
-      ) : null}
+        {usage.history.length ? (
+          <details data-testid="settings-usage-history">
+            <summary>{t("settings.usage.history")}</summary>
+            <ul className="version-list">
+              {usage.history.map(day => (
+                <li key={day.day}>
+                  {t("settings.usage.previousDay", { day: day.day, used: formatCount(day.settledTokens, locale), reserved: formatCount(day.reservedTokens, locale) })}
+                  {day.unknownCalls ? ` ${t("settings.usage.unknown", { count: day.unknownCalls })}` : ""}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+        {usage.unassigned.settledTokens || usage.unassigned.unknownCalls ? (
+          <p data-testid="settings-usage-unassigned">{t("settings.usage.unassigned", {
+            used: formatCount(usage.unassigned.settledTokens, locale),
+            reserved: formatCount(usage.unassigned.reservedTokens, locale), count: usage.unassigned.unknownCalls
+          })}</p>
+        ) : null}
+      </> : null}
       <p className="muted assist-hint">{t("settings.usage.noPrices")}</p>
       <h3 className="caps">{t("settings.usage.recent")}</h3>
       {tasks.length === 0 ? <p className="muted" data-testid="settings-tasks-empty">{t("settings.usage.noTasks")}</p> : null}
       <ul className="version-list" data-testid="settings-tasks">
-        {tasks.map((task) => (
-          <li key={task.id} className="version" data-testid="settings-task" data-status={task.status}>
-            <span>
-              <span className="version-name">{t(`assist.status.${task.status}`, { defaultValue: task.status })}</span>
-              <span className="muted version-meta">{formatRelativeTime(task.createdAt, locale)}</span>
-            </span>
-            {task.errorCode && task.status !== "completed" ? (
-              <span className="muted">{errorText(t, new ApiError(0, task.errorCode, task.message ?? "", task.errorParams ?? {}))}</span>
-            ) : null}
-          </li>
-        ))}
+        {tasks.map(task => {
+          const draft = ["failed", "cancelled", "interrupted"].includes(task.status) ? task.draft || task.result?.text : undefined;
+          return (
+            <li key={task.id} className="version" data-testid="settings-task" data-status={task.status}>
+              <div>
+                <span className="version-name">{t(`assist.status.${task.status}`, { defaultValue: task.status })}</span>
+                <span className="muted version-meta">{formatRelativeTime(task.createdAt, locale)}</span>
+                {draft?.trim() ? (
+                  <details data-testid="settings-task-draft">
+                    <summary>{t("settings.usage.savedDraft")}</summary>
+                    <textarea aria-label={t("settings.usage.savedDraft")} className="field" rows={5} value={draft} readOnly />
+                    <button className="btn" type="button" onClick={() => void copyDraft(task.id, draft)} data-testid="settings-task-copy">{t("settings.usage.copyDraft")}</button>
+                    {copied?.taskId === task.id ? <p role="status">{t(copied.ok ? "settings.usage.draftCopied" : "settings.usage.copyDraftError")}</p> : null}
+                  </details>
+                ) : null}
+              </div>
+              {task.errorCode && task.status !== "completed" ? (
+                <span className="muted">{errorText(t, new ApiError(0, task.errorCode, task.message ?? "", task.errorParams ?? {}))}</span>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
       {error ? <p className="notice" role="alert">{error}</p> : null}
     </section>

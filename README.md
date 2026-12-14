@@ -21,6 +21,8 @@ The story menu also provides manuscript import, export, AI usage, and backup con
 
 In **Settings → Backup**, you can download a portable library backup with chapter history, covers, and chapter images. If files are missing, download the readable material and check the missing-files list. A restore offers a download of the library it replaced.
 
+Settings shows reported text usage and reserved tokens for the current Shanghai calendar day, with older days listed separately. If a conversation fails after returning text, the received part remains in the conversation. You can also view and copy saved drafts from interrupted writing tasks in Settings. Manuscript backups carry your library and leave account usage and quota settings in the server database.
+
 ## Run from source
 
 Use Node.js 24 LTS and pnpm 10. Run these commands from the repository root:

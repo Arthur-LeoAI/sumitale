@@ -85,7 +85,8 @@ export async function streamMessage(
   handlers: StreamHandlers,
   signal: AbortSignal,
   /** Id of the saved user message to answer again, instead of saving `content` as a new one. */
-  retryOf = ""
+  retryOf = "",
+  requestId: string = crypto.randomUUID()
 ): Promise<void> {
   let response: Response;
   try {
@@ -93,11 +94,11 @@ export async function streamMessage(
       method: "POST",
       signal,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(retryOf ? { content, retryOf } : { content })
+      body: JSON.stringify({ content, requestId, ...(retryOf ? { retryOf } : {}) })
     });
   } catch (cause) {
     if (signal.aborted) throw new StreamError(499, "GENERATION_STOPPED", "Stopped");
-    throw new StreamError(0, "NETWORK_UNREACHABLE", cause instanceof Error ? cause.message : "Network error");
+    throw new StreamError(0, "NETWORK_UNREACHABLE", cause instanceof Error ? cause.message : "Network error", {}, null, true);
   }
   if (!response.ok || !response.body) {
     const body = await response.json().catch(() => ({}));
@@ -143,17 +144,19 @@ export async function streamMessage(
   } catch (cause) {
     if (cause instanceof StreamError) throw cause;
     if (signal.aborted) throw new StreamError(499, "GENERATION_STOPPED", "Stopped");
-    throw new StreamError(0, "NETWORK_UNREACHABLE", cause instanceof Error ? cause.message : "Network error");
+    throw new StreamError(0, "NETWORK_UNREACHABLE", cause instanceof Error ? cause.message : "Network error", {}, null, true);
   }
-  if (!finished) throw new StreamError(signal.aborted ? 499 : 502, signal.aborted ? "GENERATION_STOPPED" : "AI_UPSTREAM_ERROR", "", { detail: "" });
+  if (!finished) throw new StreamError(signal.aborted ? 499 : 502, signal.aborted ? "GENERATION_STOPPED" : "AI_STREAM_INCOMPLETE", "", {}, null, !signal.aborted);
 }
 
 export class StreamError extends ApiError {
   readonly partial: ChatMessage | null;
+  readonly uncertain: boolean;
 
-  constructor(status: number, code: string, message: string, params: Record<string, unknown> = {}, partial: ChatMessage | null = null) {
+  constructor(status: number, code: string, message: string, params: Record<string, unknown> = {}, partial: ChatMessage | null = null, uncertain = false) {
     super(status, code, message, params);
     this.partial = partial;
+    this.uncertain = uncertain;
   }
 
   get stopped(): boolean {

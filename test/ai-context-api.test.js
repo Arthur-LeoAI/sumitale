@@ -35,6 +35,11 @@ function readJson(request) {
 }
 
 function sendJson(response, payload) {
+  // This fixture exercises story context and rewriting. Text replies report
+  // usage so separate requests do not accumulate unsettled estimates.
+  if (Array.isArray(payload.output)) {
+    payload = { ...payload, usage: { input_tokens: 120, output_tokens: 80, total_tokens: 200 } };
+  }
   response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(payload));
 }

@@ -37,11 +37,18 @@ export interface ConnectionResult {
   message?: string;
 }
 
-export interface Usage {
-  totalTokens: number;
-  dailyTokenLimit: number;
+interface UsageDay {
+  day: string;
+  settledTokens: number;
+  reservedTokens: number;
   unknownCalls: number;
-  entries: unknown[];
+}
+
+export interface Usage {
+  dailyTokenLimit: number;
+  today: UsageDay;
+  history: UsageDay[];
+  unassigned: UsageDay;
 }
 
 export interface TaskSummary {
@@ -52,6 +59,8 @@ export interface TaskSummary {
   errorCode?: string;
   errorParams?: Record<string, unknown>;
   message?: string;
+  draft?: string;
+  result?: { text?: string };
   input?: { mode?: string; kind?: string };
 }
 

@@ -63,6 +63,28 @@ No global pnpm on the dev machine: use `npx -y pnpm@10 install`.
 - In hosted account mode the homepage is public. Creating or importing a story, opening the sample, or following a private workspace link asks the visitor to sign in. The homepage keeps the requested action in that browser tab until sign-in, and the server only accepts return links inside the workspace.
 - Render checks `/healthz` for the built frontend and PostgreSQL connectivity. Text and generation records persist in Supabase. The preview's local files, including covers, wallpapers, and chapter history snapshots, are ephemeral on the free plan.
 
+### Rolling upgrades and background tasks
+
+Run the local JSON backend in one process. Hosted replicas can share the same PostgreSQL database. Every replica must use the same schema and account configuration. One worker at a time claims a queued task in a library. The claim is valid for 30 seconds and is renewed during healthy execution. Other instances can show its status and cancel it. A running worker checks for cancellation about once a second.
+
+Once an execution claim expires, the task is marked interrupted and retains its saved draft. The system leaves the decision to retry with the writer because a provider may already have received and billed the original request. A queued task that has never been claimed can run when a healthy instance next receives a task request for that library. PostgreSQL rejects late writes from workers that have lost ownership. Old running records without a claim are treated as interrupted. Completed tasks and unclaimed tasks from existing libraries remain readable without a schema migration.
+
+Before first enabling leases or rolling back to a build without leases, disable automatic deployment and pause user traffic that starts AI calls. Keep the current workers running. Wait for in-flight AI requests to return and for all libraries to have zero queued or running tasks. The task list shows a single library. An operator with private database access can check the aggregate without reading manuscripts.
+
+```sql
+select count(*) as unfinished_tasks
+from (
+  select data as task from novel_studio.store_records where collection = 'tasks'
+  union all
+  select task
+  from novel_studio.account_workspaces
+  cross join lateral json_array_elements(coalesce(data->'tasks', '[]'::json)) as entries(task)
+) as all_tasks
+where task->>'status' in ('queued', 'generating', 'checking');
+```
+
+Replace the old instances after the queue is empty, confirm `/healthz` on the new instances, and reopen traffic. If an instance is lost during a later rolling restart, confirm any interrupted drafts in task history and reconcile pending provider usage before requesting another run. Before rolling traffic through multiple instances, exercise a live task, cross-instance cancellation, and an interrupted worker in staging using a provider fixture.
+
 ## Future desktop integration
 
 - Build the frontend into `web/dist` and reuse the existing Node.js service. Set `DATA_FILE` and `ENV_FILE` to app-private writable paths before loading `server.js`. The existing HTTP API, AI providers, and storage backends then serve the desktop shell as they serve the browser.

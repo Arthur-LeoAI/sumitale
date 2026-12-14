@@ -104,6 +104,22 @@ for (const [name, open] of Object.entries(backends)) {
     } finally { await stop(); }
   });
 
+  test(`${name}: a task guard sees the stored task and can refuse a story write`, async () => {
+    const { store, stop } = await open();
+    try {
+      await store.write({ schemaVersion: 6, works: [work("story")], tasks: [{ id: "claimed", status: "cancelled" }] });
+      const stale = {
+        id: "claimed",
+        check(task) {
+          assert.equal(task?.status, "cancelled");
+          throw new Error("lease lost");
+        }
+      };
+      await assert.rejects(store.transactWork("story", (item) => { item.title = "Late output"; }, stale), /lease lost/);
+      assert.equal((await store.getWork("story")).title, "STORY");
+    } finally { await stop(); }
+  });
+
   test(`${name}: saveWorks checks the version each story was read at`, async () => {
     const { store, stop } = await open();
     try {

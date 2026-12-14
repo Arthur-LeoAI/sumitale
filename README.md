@@ -11,6 +11,8 @@ Sumitale is a local-first, AI-assisted writing studio for long-form fiction. Wri
 
 For a continuation or rewrite, Sumitale uses the current manuscript, approved canon, and recent chapter summaries as context. It checks the result for continuity issues and surfaces conflicts for review. You decide which suggested text to merge and which new facts to add to canon.
 
+If the worker stops during a background AI task, the task history marks it as interrupted and keeps any saved draft. You can review the draft in the classic workspace's AI usage panel before starting a new task.
+
 The story menu also provides manuscript import, export, AI usage, and backup controls. Export formats include Markdown, plain text, HTML, Word, and PDF.
 
 ## Run from source

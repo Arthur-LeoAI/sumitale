@@ -3435,6 +3435,28 @@ function createSampleWork(language, ownerId) {
   return work;
 }
 
+async function saveNewWork(res, db, work, resumeId) {
+  if (resumeId !== undefined) {
+    if (typeof resumeId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(resumeId)) {
+      return sendError(res, "BAD_REQUEST");
+    }
+    // Both tabs name the same row. The store's expectedVersion check allows
+    // only one create, and neither the premise nor the account is in the URL.
+    const key = createHash("sha256").update(JSON.stringify([work.ownerId, resumeId])).digest("hex");
+    work.id = `work_${key.slice(0, 32)}`;
+  }
+  db.works.unshift(work);
+  try {
+    await writeDb(db);
+  } catch (error) {
+    if (resumeId === undefined || error.code !== "WORK_UPDATED_ELSEWHERE") throw error;
+    const existing = await runtime().store.getWork(work.id);
+    if (!existing || existing.ownerId !== work.ownerId) throw error;
+    return sendJson(res, 200, { work: existing });
+  }
+  return sendJson(res, 201, { work });
+}
+
 async function handleApi(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (await handleAccountApi(req, res, parts, url)) return;
@@ -3548,17 +3570,13 @@ async function handleApi(req, res, url) {
     // A copy of the built-in sample story in the requested language.
     const body = await readBody(req, 16 * 1024);
     const work = createSampleWork(normalizeStoryLanguage(body.language), req.user.id);
-    db.works.unshift(work);
-    await writeDb(db);
-    return sendJson(res, 201, { work });
+    return saveNewWork(res, db, work, body.resumeId);
   }
 
   if (req.method === "POST" && parts.length === 2) {
     const body = await readBody(req);
     const work = createWorkRecord(body, req.user.id);
-    db.works.unshift(work);
-    await writeDb(db);
-    return sendJson(res, 201, { work });
+    return saveNewWork(res, db, work, body.resumeId);
   }
 
   const workId = parts[2];
@@ -5121,7 +5139,7 @@ function createAppServer() {
   if ((useAccounts || process.env.RENDER === "true") && STORAGE_BACKEND !== "postgres") {
     throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for hosted Sumitale");
   }
-  const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson }) : null;
+  const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson, sendError }) : null;
   const accountFiles = hosted && new Map([
     ["/account", path.join(PUBLIC_DIR, "account.html")],
     ["/account/", path.join(PUBLIC_DIR, "account.html")],
@@ -5158,6 +5176,7 @@ function createAppServer() {
         }
         if (req.method === "GET" && route === "/auth/callback") return await hosted.callback(req, res, url);
         if (route.startsWith("/api/auth/")) return await hosted.handle(req, res, url);
+        if (safe && /^\/locales\/(en|zh-CN)\.json$/.test(route)) return await serveLocale(res, url);
         const accountFile = safe && accountFiles.get(route);
         if (accountFile) {
           if (route === "/account" || route === "/account/") {

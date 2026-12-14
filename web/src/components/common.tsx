@@ -65,7 +65,7 @@ export function PreferenceControls() {
         ))}
       </div>
       {accountKind === "guest"
-        ? <a className="btn quiet account-link" href={signInUrl()}>{t("app.signIn")}</a>
+        ? <a className="btn quiet account-link" href={signInUrl("/app/", locale)}>{t("app.signIn")}</a>
         : accountKind && <Link className="btn quiet" to="/settings" data-testid="settings-link">{t("settings.title")}</Link>}
       <button
         type="button"

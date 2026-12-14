@@ -18,8 +18,8 @@ export class ApiError extends Error {
   }
 }
 
-export function signInUrl(next = "/app/") {
-  return `/account/?${new URLSearchParams({ next })}`;
+export function signInUrl(next = "/app/", locale = document.documentElement.lang) {
+  return `/account/?${new URLSearchParams({ next, locale })}`;
 }
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -90,5 +90,5 @@ export const api = {
   updatePreferences: (patch: Partial<Pick<Preferences, "uiLocale" | "theme">> & { welcomed?: true }) =>
     request<{ preferences: Preferences }>("/api/me/preferences", { method: "PATCH", body: JSON.stringify(patch) }),
   listWorks: () => request<{ works: WorkSummary[] }>("/api/works"),
-  createWork: (work: NewWork) => request<{ work: { id: string } }>("/api/works", { method: "POST", body: JSON.stringify(work) })
+  createWork: (work: NewWork, resumeId?: string) => request<{ work: { id: string } }>("/api/works", { method: "POST", body: JSON.stringify({ ...work, resumeId }) })
 };

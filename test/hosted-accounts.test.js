@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -83,6 +84,10 @@ test("hosted email sessions, private libraries, and a server-provisioned adminis
   assert.equal((await call("/api/works", { method: "POST", body: { title: "Guest manuscript" } })).status, 401);
   assert.equal((await call("/api/backup")).status, 401);
   assert.equal((await call("/data/covers/owner-cover.webp")).status, 401);
+  assert.equal((await call("/locales/en.json")).status, 200);
+  const resetWithoutProof = await call("/api/auth/reset", { method: "POST", body: { password: "replacement-test-password" } });
+  assert.equal(resetWithoutProof.status, 400);
+  assert.equal((await resetWithoutProof.json()).error.code, "ACCOUNT_RECOVERY_EXPIRED");
 
   const next = "/app/?resume=1";
   const registration = await call("/api/auth/register", { method: "POST", body: { email: "writer@example.com", password: "test-password", next } });
@@ -95,9 +100,12 @@ test("hosted email sessions, private libraries, and a server-provisioned adminis
   assert.match(verified.headers.getSetCookie()[0], /HttpOnly.*Secure/);
   assert.deepEqual((await (await call("/api/works", { cookie: writer })).json()).works, []);
   assert.equal((await call(`/api/works/${oldWork.id}`, { cookie: writer })).status, 404);
-  const saved = await call("/api/works", { method: "POST", cookie: writer, body: { title: "Writer's private manuscript" } });
-  assert.equal(saved.status, 201);
-  const { work: writerWork } = await saved.json();
+  const draft = { title: "Writer's private manuscript", resumeId: randomUUID() };
+  const saves = await Promise.all([0, 1].map(() => call("/api/works", { method: "POST", cookie: writer, body: draft })));
+  assert.deepEqual(saves.map((result) => result.status).sort(), [200, 201]);
+  const [{ work: writerWork }, { work: replayed }] = await Promise.all(saves.map((result) => result.json()));
+  assert.equal(writerWork.id, replayed.id);
+  assert.equal((await (await call("/api/works", { cookie: writer })).json()).works.length, 1);
   assert.equal((await call("/api/ai/config", { method: "POST", cookie: writer, body: {} })).status, 404);
   assert.equal((await call("/api/auth/admin/accounts", { cookie: writer })).status, 403);
   assert.equal((await call("/api/auth/logout", { method: "POST", cookie: writer, callerOrigin: "https://outside.test" })).status, 403);

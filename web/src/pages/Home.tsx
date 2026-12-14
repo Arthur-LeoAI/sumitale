@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, errorText, signInUrl, type StoryFocus, type StoryLanguage, type WorkSummary } from "../api";
@@ -8,7 +8,7 @@ import { Notice, PreferenceControls, Wordmark, useDocumentTitle } from "../compo
 import { formatCount, formatRelativeTime } from "../format";
 import { UI_LOCALES } from "../i18n";
 import { usePreferences } from "../preferences";
-import { readHomeAction, rememberHomeAction, type HomeAction } from "../homeEntry";
+import { forgetHomeAction, readHomeAction, rememberHomeAction, type HomeAction } from "../homeEntry";
 import { defaultSection, workPath } from "../sections";
 
 function PathCard({ focus, selected, onSelect }: { focus: StoryFocus; selected: boolean; onSelect: () => void }) {
@@ -69,7 +69,11 @@ export default function Home() {
   const location = useLocation();
   useDocumentTitle();
   const premiseRef = useRef<HTMLTextAreaElement | null>(null);
-  const [pending] = useState(() => readHomeAction());
+  const resumeId = new URLSearchParams(location.search).get("resume");
+  const storedContinuation = useMemo(() => readHomeAction(resumeId), [resumeId]);
+  const pending = resumeId ? storedContinuation?.action : null;
+  const continuationId = resumeId ? storedContinuation?.id : undefined;
+  const attemptedResume = useRef<string | null>(null);
   const draft = pending?.type === "create" ? pending.draft : null;
   const guest = accountKind === "guest";
 
@@ -79,29 +83,32 @@ export default function Home() {
   const [storyLanguage, setStoryLanguage] = useState<StoryLanguage | null>(draft?.language ?? null);
   const [creating, setCreating] = useState(false);
   const [works, setWorks] = useState<WorkSummary[] | null>(null);
+  const [libraryError, setLibraryError] = useState("");
+  const [libraryAttempt, retryLibrary] = useState(0);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
     if (!accountKind || guest) return;
     let active = true;
+    setLibraryError("");
+    setWorks(null);
     api.listWorks()
       .then((result) => active && setWorks(result.works))
       .catch((cause) => {
         if (!active) return;
-        setWorks([]);
-        setError(errorText(t, cause));
+        setLibraryError(errorText(t, cause));
       });
     return () => {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountKind, guest]);
+  }, [accountKind, guest, libraryAttempt]);
 
-  const perform = useCallback(async (action: HomeAction) => {
+  const perform = useCallback(async (action: HomeAction, continuation?: string) => {
     if (guest) {
-      rememberHomeAction(action);
-      window.location.assign(signInUrl("/app/?resume=1"));
+      const id = rememberHomeAction(action);
+      window.location.assign(signInUrl(`/app/?resume=${id}`, locale));
       return;
     }
     if (action.type === "import") {
@@ -111,29 +118,33 @@ export default function Home() {
     setCreating(true);
     setError("");
     try {
+      let next: string;
       if (action.type === "sample") {
-        navigate(workPath(await openSample(action.language), "write"));
+        next = workPath(await openSample(action.language, continuation), "write");
       } else {
-        const { work } = await api.createWork(action.draft);
-        navigate(workPath(work.id, defaultSection(action.draft.focus)));
+        const { work } = await api.createWork(action.draft, continuation);
+        next = workPath(work.id, defaultSection(action.draft.focus));
       }
+      if (continuation) forgetHomeAction(continuation);
+      navigate(next, { replace: Boolean(continuation) });
     } catch (cause) {
       setError(errorText(t, cause));
     } finally {
       setCreating(false);
     }
-  }, [guest, navigate, t]);
+  }, [guest, locale, navigate, t]);
 
   useEffect(() => {
-    if (!accountKind || guest || new URLSearchParams(location.search).get("resume") !== "1") return;
-    const action = readHomeAction(true);
-    navigate("/", { replace: true });
-    if (action) void perform(action);
-  }, [accountKind, guest, location.search, navigate, perform]);
+    if (!accountKind || accountKind === "unknown" || guest || !resumeId || attemptedResume.current === resumeId) return;
+    attemptedResume.current = resumeId;
+    if (pending) void perform(pending, continuationId);
+    else navigate("/", { replace: true });
+  }, [accountKind, continuationId, guest, navigate, pending, perform, resumeId]);
 
   function begin(event: FormEvent) {
     event.preventDefault();
-    if (!creating && accountKind) void perform({ type: "create", draft: { premise: premise.trim(), language: storyLanguage ?? locale, focus } });
+    const continuation = pending?.type === "create" ? continuationId : undefined;
+    if (!creating && accountKind) void perform({ type: "create", draft: { premise: premise.trim(), language: storyLanguage ?? locale, focus } }, continuation);
   }
 
   return (
@@ -145,7 +156,7 @@ export default function Home() {
       </header>
 
       <main id="main" className="shell-main">
-        {!guest && welcomedAt === null && works !== null && works.length === 0 ? (
+        {!guest && !pending && welcomedAt === null && works !== null && works.length === 0 ? (
           <Welcome onStartOwn={() => premiseRef.current?.focus()} />
         ) : null}
         <form className="home-new" onSubmit={begin} data-testid="new-story-form">
@@ -198,12 +209,20 @@ export default function Home() {
               </button>
             </div>
             {error ? <p className="notice" role="alert" data-testid="home-error">{error}</p> : null}
+            {error && pending?.type === "sample" && continuationId ? (
+              <button type="button" className="btn" disabled={creating} onClick={() => void perform(pending, continuationId)}>{t("home.retry")}</button>
+            ) : null}
           </div>
         </form>
 
         <section className="home-section home-library" aria-labelledby="home-library-title" data-testid="library">
           <h2 id="home-library-title" className="display">{t("home.libraryHeading")}</h2>
-          {!guest && works === null ? (
+          {libraryError ? (
+            <div className="notice" role="alert" data-testid="library-error">
+              <p>{libraryError}</p>
+              <button type="button" className="btn" onClick={() => retryLibrary((attempt) => attempt + 1)} data-testid="library-retry">{t("home.retry")}</button>
+            </div>
+          ) : !guest && works === null ? (
             <p className="muted library-empty" data-testid="library-loading">{t("app.loading")}</p>
           ) : (
             <>
@@ -235,7 +254,10 @@ export default function Home() {
             open={importing}
             defaultLanguage={storyLanguage ?? locale}
             onClose={() => setImporting(false)}
-            onImported={(workId) => navigate(workPath(workId, "write"))}
+            onImported={(workId) => {
+              if (pending?.type === "import" && continuationId) forgetHomeAction(continuationId);
+              navigate(workPath(workId, "write"), { replace: Boolean(resumeId) });
+            }}
           />
         </section>
 

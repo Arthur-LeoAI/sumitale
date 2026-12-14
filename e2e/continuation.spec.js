@@ -44,6 +44,7 @@ async function startTwoChapters(page, request) {
   await editor.fill(passage);
   await page.getByTestId("chapter-add").click();
   await expect(page.getByTestId("chapter-item").nth(1)).toHaveAttribute("data-active", "true");
+  await expect(editor).toHaveAttribute("contenteditable", "true");
   await editor.fill(passage);
   await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved");
   return work.id;

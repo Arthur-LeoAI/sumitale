@@ -2,8 +2,10 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { createId, nowIso } = require("./domain");
 const { appError } = require("./errors");
+const { DEFAULT_DAILY_TOKEN_LIMIT } = require("./ai-usage");
 const { normalizeRichContent, plainTextToRichContent, richContentToMarkdown } = require("./studio");
 const clone = (x) => structuredClone(x);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -28,6 +30,33 @@ function normalizeScene(value = {}, length = 1) {
     needsRelocation: Boolean(value.needsRelocation)
   };
 }
+function resolveGenerationScene(chapter, { sceneId, sceneRange, range, chapterWide } = {}) {
+  const selection = sceneRange ?? range;
+  if (selection && (!Number.isInteger(selection.index) || !Number.isInteger(selection.length) || selection.index < 0
+    || selection.length < 0 || selection.index + selection.length > deltaLength(chapter.richContent) - 1)) fail("RANGE_INVALID");
+  if (chapterWide === true) return null;
+
+  const scenes = chapter.scenes || [];
+  const start = selection?.index;
+  const end = start + selection?.length;
+  const contains = scene => scene.start <= start && end <= scene.end;
+  if (sceneId) {
+    const scene = scenes.find(candidate => candidate.id === sceneId);
+    if (!scene || scene.needsRelocation) fail("SCENE_NEEDS_RELOCATION");
+    if (selection && !contains(scene)) fail("SCENE_CONTEXT_AMBIGUOUS");
+    return scene;
+  }
+  if (!selection) return null;
+
+  // Anchors use document offsets. A selection excludes its end, while a
+  // cursor at a shared boundary does not identify either side by itself.
+  const matches = scenes.filter(scene => selection.length
+    ? scene.start < end && scene.end > start
+    : contains(scene));
+  if (matches.some(scene => scene.needsRelocation) || (!matches.length && scenes.some(scene => scene.needsRelocation))) fail("SCENE_NEEDS_RELOCATION");
+  if (matches.length > 1 || (matches.length === 1 && !contains(matches[0]))) fail("SCENE_CONTEXT_AMBIGUOUS");
+  return matches[0] ?? null;
+}
 // Defaults of one story. Storage works story by story (see src/storage.js), so
 // everything a story needs is set here, not on the database as a whole.
 function upgradeWork(work, version = 5) {
@@ -42,7 +71,7 @@ function upgradeWork(work, version = 5) {
 }
 function upgradeWorkspace(db, version = 5) {
   db.tasks ||= []; db.usage ||= []; db.imports ||= []; db.receipts ||= [];
-  db.settings ||= { dailyTokenLimit: 200000 };
+  db.settings ||= { dailyTokenLimit: DEFAULT_DAILY_TOKEN_LIMIT };
   for (const work of db.works) upgradeWork(work, version);
   return db;
 }
@@ -63,9 +92,12 @@ function bumpWorkVersions(old, work) {
     for (const chapter of work.chapters) {
       const before = old.chapters.find(c => c.id === chapter.id);
       if (!before) continue;
-      const changed = !same(before.richContent, chapter.richContent) || before.content !== chapter.content;
-      chapter.revision = (before.revision || 1) + Number(changed);
-      if (changed && chapter.chapterMemory?.sourceContentHash !== crypto.createHash("sha256").update(String(chapter.content || "").replace(/\r\n?/g, "\n")).digest("hex")) {
+      const proseChanged = !isDeepStrictEqual(before.richContent, chapter.richContent) || before.content !== chapter.content;
+      // Older clients send prose and metadata together, so both share this lock.
+      const metadataChanged = ["title", "notes", "status", "planning"]
+        .some(key => !isDeepStrictEqual(before[key], chapter[key]));
+      chapter.revision = (before.revision || 1) + Number(proseChanged || metadataChanged);
+      if (proseChanged && chapter.chapterMemory?.sourceContentHash !== crypto.createHash("sha256").update(String(chapter.content || "").replace(/\r\n?/g, "\n")).digest("hex")) {
         if (chapter.chapterMemory) chapter.chapterMemory.status = "stale";
       }
     }
@@ -149,7 +181,7 @@ function mergeHunks(chapter, hunks, ids) {
   for (const h of [...chosen].reverse()) delta = replaceRange(delta, h, h.after);
   return delta;
 }
-function createWorkspaceService(store, directory) {
+function createWorkspaceService(store, directory, onSaved = () => {}) {
   const historyDir = path.join(directory, "history");
   async function snapshot(work, chapter, source, name = "") {
     const last = chapter.revisions?.at(-1);
@@ -169,8 +201,8 @@ function createWorkspaceService(store, directory) {
     if (result.workId !== work.id || result.chapter.id !== chapter.id) fail("REVISION_MISMATCH");
     return result.chapter;
   }
-  async function mutate(workId, chapterId, baseRevision, fn) {
-    return store.transactWork(workId, async work => {
+  async function mutate(workId, chapterId, baseRevision, fn, taskGuard) {
+    const saved = await store.transactWork(workId, async work => {
       upgradeWork(work);
       const chapter = chapterId ? work.chapters.find(c => c.id === chapterId) : null;
       if (chapterId && !chapter) fail("CHAPTER_NOT_FOUND");
@@ -179,8 +211,10 @@ function createWorkspaceService(store, directory) {
       work.updatedAt = nowIso();
       if (chapter) chapter.updatedAt = nowIso();
       return result || { work, chapter };
-    });
+    }, taskGuard);
+    onSaved();
+    return saved;
   }
   return { snapshot, readSnapshot, mutate, historyDir };
 }
-module.exports = { upgradeWork, upgradeWorkspace, bumpVersions, bumpWorkVersions, createWorkspaceService, normalizeScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, replaceRange, fail };
+module.exports = { upgradeWork, upgradeWorkspace, bumpVersions, bumpWorkVersions, createWorkspaceService, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, replaceRange, fail };

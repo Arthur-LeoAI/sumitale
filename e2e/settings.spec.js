@@ -44,6 +44,42 @@ test("settings choose the writing model, test the connection and show usage", as
   await expect(page.getByTestId("settings-backup-download")).toHaveAttribute("href", "/api/backup");
 });
 
+test("usage shows Shanghai-day settlements, reservations and historical totals separately", async ({ page }) => {
+  await page.route("**/api/usage", route => route.fulfill({ json: {
+    dailyTokenLimit: 200000,
+    today: { day: "2026-03-06", settledTokens: 12, reservedTokens: 80, unknownCalls: 1 },
+    history: [{ day: "2026-03-05", settledTokens: 1000, reservedTokens: 300, unknownCalls: 1 }],
+    unassigned: { day: "", settledTokens: 0, reservedTokens: 42, unknownCalls: 1 }
+  } }));
+  await page.goto("/app/settings");
+  const today = page.getByTestId("settings-usage-total");
+  await expect(today).toHaveAttribute("data-tokens", "12");
+  await expect(today).toHaveAttribute("data-reserved", "80");
+  await expect(today).toContainText("2026-03-06 (Shanghai time)");
+  const history = page.getByTestId("settings-usage-history");
+  await history.locator("summary").click();
+  await expect(history).toContainText("2026-03-05. 1,000 text tokens settled and 300 reserved.");
+  await expect(page.getByTestId("settings-usage-unassigned")).toContainText("42 reserved");
+});
+
+test("an interrupted writing task exposes its saved text for copying", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const draft = "The bridge held until morning.\nThen the river rose.";
+  const task = { workId: "work_test", status: "interrupted", createdAt: new Date().toISOString(), errorCode: "TASK_INTERRUPTED_BY_RESTART" };
+  await page.route("**/api/tasks", route => route.fulfill({ json: { tasks: [
+    { ...task, id: "with-draft", draft }, { ...task, id: "no-draft", draft: "  " }
+  ] } }));
+  await page.goto("/app/settings");
+  await expect(page.getByTestId("settings-task")).toHaveCount(2);
+  const details = page.getByTestId("settings-task-draft");
+  await expect(details).toHaveCount(1);
+  await details.locator("summary").click();
+  await expect(details.locator("textarea")).toHaveValue(draft);
+  await details.getByTestId("settings-task-copy").click();
+  await expect(details.getByRole("status")).toHaveText("Draft copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(draft);
+});
+
 test("a backup file restores the library after confirmation", async ({ page, request }) => {
   const created = await request.post("/api/works", { data: { title: "Kept by the backup", language: "en" } });
   const workId = (await created.json()).work.id;
@@ -54,10 +90,36 @@ test("a backup file restores the library after confirmation", async ({ page, req
   await page.getByTestId("settings-backup-file").setInputFiles({ name: "library.json", mimeType: "application/json", buffer: backup });
   await expect(page.getByTestId("settings-backup-message")).toHaveAttribute("data-kind", "ok");
   expect((await storedWork(request, workId)).title).toBe("Kept by the backup");
+  const rollbackLink = page.getByRole("link", { name: "Download backup made before restore" });
+  const rollback = await request.get(await rollbackLink.getAttribute("href"));
+  expect(rollback.ok()).toBeTruthy();
+  expect((await rollback.json()).database.works.some(work => work.id === workId)).toBeTruthy();
 
   // A file that is not a backup is refused without touching the library.
   await page.getByTestId("settings-backup-file").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from("not json") });
   await expect(page.getByTestId("settings-backup-message")).toHaveAttribute("data-kind", "error");
+});
+
+test("a writer can download readable material when the backup reports missing history", async ({ page }) => {
+  await page.route(/\/api\/backup(?:\?.*)?$/, async (route) => {
+    const missing = { historyIds: ["revision_missing"], imageNames: ["cover-missing.png"] };
+    if (new URL(route.request().url()).searchParams.get("allowMissing") === "1") {
+      await route.fulfill({ json: { format: "sumitale-backup", missing } });
+      return;
+    }
+    await route.fulfill({ status: 409, json: { error: { code: "BACKUP_FILES_UNAVAILABLE", params: missing } } });
+  });
+  await page.goto("/app/settings");
+  await page.getByTestId("settings-backup-download").click();
+  const warning = page.getByTestId("backup-missing");
+  await expect(warning).toContainText("revision_missing");
+  await expect(warning).toContainText("cover-missing.png");
+  const pending = page.waitForEvent("download");
+  await warning.getByRole("button", { name: "Download readable material" }).click();
+  expect((await pending).suggestedFilename()).toBe("sumitale-backup.json");
+  const errors = pageErrors.get(page);
+  const expected = errors.findIndex(message => message.includes("status of 409"));
+  if (expected >= 0) errors.splice(expected, 1);
 });
 
 test("a manuscript is previewed, imported as an English story and opens in Write", async ({ page, request }) => {

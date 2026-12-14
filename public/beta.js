@@ -1,7 +1,7 @@
 "use strict";
 function taskErrorText(task) { return task.errorCode ? describeServerError({ code: task.errorCode, params: task.errorParams, message: task.message }) : (task.message || ""); }
 const betaStatus = value => ({ planned: "待写", draft: "草稿", done: "已完成", queued: "排队中", generating: "生成中", checking: "审校中", completed: "已完成", failed: "失败", cancelled: "已取消", interrupted: "已中断" })[value] || value;
-let activeSceneId = "", activeTaskId = "";
+let activeTaskId = "";
 const betaBody = () => document.querySelector("#betaBody");
 const betaMessage = message => { let el = document.querySelector("#betaMessage"); if (!el) { el = document.createElement("p"); el.id = "betaMessage"; betaBody().prepend(el); } el.textContent = message; };
 const field = (name, label, value = "", type = "text") => `<label>${escapeHtml(label)}<input name="${name}" type="${type}" value="${escapeHtml(value ?? "")}"></label>`;
@@ -17,7 +17,7 @@ function betaForm(html, onSubmit) {
   document.querySelector("#betaForm").onsubmit = async e => { e.preventDefault(); const button = e.target.querySelector('[type=submit]'); button.disabled = true; try { await onSubmit(Object.fromEntries(new FormData(e.target))); } catch (error) { betaMessage(error.message); } finally { button.disabled = false; } };
 }
 async function showBeta(type) {
-  if (state.editorDirty) { await saveChapterNow(); if (state.editorDirty) return showToast("请先处理正文保存冲突。"); }
+  if (!await flushChapterDraft()) return showToast("请先处理正文保存冲突。");
   if (!["import", "backup", "usage"].includes(type) && !state.work) return showToast("请先创建或导入作品。");
   const names = { history: "章节历史", scenes: "场景规划", trash: "章节回收站", import: "导入作品", search: "搜索作品", facts: "正式设定与人物认知", preferences: "写作偏好", usage: "用量与任务", backup: "备份与恢复" };
   document.querySelector("#betaTitle").textContent = names[type]; betaBody().textContent = "正在读取…"; openDialog("betaDialog"); closeMenus();
@@ -47,7 +47,7 @@ async function showBeta(type) {
     document.querySelector("#addVolume").onclick = async () => { const title = prompt("分卷名称"); if (!title) return; await request(`${root}/plan`, { method: "PATCH", body: JSON.stringify({ baseRevision: work.structureRevision, volumes: [...work.volumes, { title }] }) }); await refreshBetaWork(); await showBeta("scenes"); };
     document.querySelector("#sceneList").innerHTML = scenes.map((s, i) => `<div class="beta-row"><strong>${escapeHtml(s.title)}</strong> · ${escapeHtml(betaStatus(s.status))} ${s.needsRelocation ? "需要重新定位" : ""}<p>${escapeHtml(s.goal || "未填写目标")}</p><button data-edit="${i}" class="quiet-button">编辑</button><button data-use="${i}" class="primary-button">在此场景写作</button><button data-up="${i}" class="quiet-button">上移</button></div>`).join("");
     betaBody().querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editScene(scenes[+b.dataset.edit]));
-    betaBody().querySelectorAll("[data-use]").forEach(b => b.onclick = () => { const s = scenes[+b.dataset.use]; if (s.needsRelocation) return betaMessage("请先编辑并重新定位此场景。"); activeSceneId = s.id; state.editorSelection = { index: s.start, length: s.end - s.start }; state.quill.setSelection(s.start, s.end - s.start); document.querySelector("#targetWords").value = s.targetCharacters; closeDialog("betaDialog"); openEditorAi(s.end > s.start ? "custom" : "continue"); });
+    betaBody().querySelectorAll("[data-use]").forEach(b => b.onclick = () => { const s = scenes[+b.dataset.use]; if (s.needsRelocation) return betaMessage("请先编辑并重新定位此场景。"); state.editorSelection = { index: s.start, length: s.end - s.start }; state.quill.setSelection(s.start, s.end - s.start); document.querySelector("#targetWords").value = s.targetCharacters; closeDialog("betaDialog"); openEditorAi("custom", s.id); });
     betaBody().querySelectorAll("[data-up]").forEach(b => b.onclick = async () => { const i = +b.dataset.up; if (!i) return; [scenes[i - 1], scenes[i]] = [scenes[i], scenes[i - 1]]; await request(`${root}/chapters/${chapter.id}/scenes`, { method: "PATCH", body: JSON.stringify({ baseRevision: chapter.revision, structureRevision: work.structureRevision, scenes }) }); await refreshBetaWork(); await showBeta("scenes"); });
   } else if (type === "trash") {
     betaBody().innerHTML = '<button id="trashCurrent" class="quiet-button">当前章节移入回收站</button>' + work.deletedChapters.map(c => `<div class="beta-row">${escapeHtml(c.title)}<button data-restore-chapter="${c.id}" class="quiet-button">恢复</button></div>`).join("");
@@ -65,7 +65,9 @@ async function showBeta(type) {
     document.querySelector("#reviewChapter").onclick = async e => { if (!chapter) return; e.target.disabled = true; betaMessage("正在审校实际正文并提取事实…"); try { const r = await request(`${root}/chapters/${chapter.id}/review`, { method: "POST", body: JSON.stringify({ baseRevision: chapter.revision }) }); await refreshBetaWork(); closeDialog("betaDialog"); if (r.proposal.changes.length) openCanonProposal(r.proposal); else showToast("审校完成，没有新增事实。"); } catch (error) { betaMessage(error.message); e.target.disabled = false; } };
   } else if (type === "usage") {
     const [usage, taskList] = await Promise.all([request("/api/usage"), request(`/api/tasks${work ? `?workId=${work.id}` : ""}`)]);
-    betaBody().innerHTML = `<p>已报告用量 ${usage.totalTokens} token；每日上限 ${usage.dailyTokenLimit}。未知用量调用 ${usage.unknownCalls} 次，按预留用量占用额度。</p><p>未配置价格，因此不估算金额。</p>` + taskList.tasks.map(t => `<div class="beta-row">${escapeHtml(betaStatus(t.status))} · ${escapeHtml(formatDate(t.createdAt))}<p>${escapeHtml(taskErrorText(t))}</p><details><summary>查看草稿</summary><p style="white-space:pre-wrap">${escapeHtml(t.result?.text || t.draft || "暂无")}</p></details></div>`).join("");
+    const describeDay = day => `${escapeHtml(day.day)} 已结算 ${day.settledTokens} 个文本 token，预留 ${day.reservedTokens} 个。${day.unknownCalls} 次待核对。`;
+    const history = usage.history.length ? `<details><summary>历史每日用量</summary>${usage.history.map(day => `<p>${describeDay(day)}</p>`).join("")}</details>` : "";
+    betaBody().innerHTML = `<p>上海时间。${describeDay(usage.today)} 每日上限 ${usage.dailyTokenLimit}。</p><p>未配置价格，因此不估算金额。</p>${history}` + taskList.tasks.map(t => `<div class="beta-row">${escapeHtml(betaStatus(t.status))} · ${escapeHtml(formatDate(t.createdAt))}<p>${escapeHtml(taskErrorText(t))}</p><details><summary>查看草稿</summary><p style="white-space:pre-wrap">${escapeHtml(t.result?.text || t.draft || "暂无")}</p></details></div>`).join("");
   } else if (type === "import") {
     betaBody().innerHTML = '<p>支持 TXT、Markdown、DOCX，最大20MB。仅导入稿件，不会自动调用 AI。</p><input id="importFile" data-testid="import-file" type="file" accept=".txt,.md,.markdown,.docx"><label>编码<select id="importEncoding"><option value="auto">自动</option><option value="utf-8">UTF-8</option><option value="gb18030">GB18030</option></select></label><button id="parseImport" data-testid="parse-import" class="primary-button">读取并预览</button>';
     document.querySelector("#parseImport").onclick = async e => { const file = document.querySelector("#importFile").files[0]; if (!file) return betaMessage("请选择文件。"); e.target.disabled = true; try {
@@ -96,7 +98,7 @@ document.addEventListener("click", async e => {
   } catch(error) { showToast(error.message); }
 });
 async function betaGenerate(body) {
-  const { task } = await request("/api/tasks", { method: "POST", body: JSON.stringify({ ...body, requestId: crypto.randomUUID(), baseRevision: currentChapter().revision, sceneId: currentChapter().scenes?.some(s => s.id === activeSceneId) ? activeSceneId : "", autoRewrite: document.querySelector("#autoRewrite").checked }) });
+  const { task } = await request("/api/tasks", { method: "POST", body: JSON.stringify({ ...body, requestId: crypto.randomUUID(), baseRevision: currentChapter().revision, autoRewrite: document.querySelector("#autoRewrite").checked }) });
   if (task.status === "completed") return task.result;
   activeTaskId = task.id;
   return new Promise((resolve, reject) => {
@@ -108,40 +110,54 @@ async function betaGenerate(body) {
       if (["completed", "failed", "cancelled", "interrupted"].includes(t.status)) {
         closed = true; stream.close(); clearInterval(timer); activeTaskId = "";
         if (t.status === "completed") resolve(t.result);
-        else { const error = new Error(taskErrorText(t) || "任务中断"); error.status = t.errorStatus || (t.status === "failed" ? 500 : 409); reject(error); }
+        else { const error = new Error(taskErrorText(t) || "任务中断"); error.code = t.errorCode; error.status = t.errorStatus || (t.status === "failed" ? 500 : 409); reject(error); }
       }
     }
     stream.addEventListener("task", e => done(JSON.parse(e.data)));
     stream.onerror = () => { stream.close(); if (!timer && !closed) timer = setInterval(() => request(`/api/tasks/${task.id}`).then(r => done(r.task)).catch(() => {}), 1500); };
   });
 }
-function showSaveConflict(localDelta, chapterId) {
-  const workId = state.work.id;
+async function showSaveConflict(workId, chapterId) {
   const stillEditing = () => state.work?.id === workId && state.currentChapterId === chapterId;
-  request(`/api/works/${workId}`).then(({ work }) => {
+  try {
+    const { work } = await request(`/api/works/${encodeURIComponent(workId)}`);
     if (!stillEditing()) return;
-    const remote = work.chapters.find(c => c.id === chapterId); if (!remote) return showToast("章节已被删除，当前编辑仍保留，请复制另存。");
+    const remote = work.chapters.find((chapter) => chapter.id === chapterId);
+    if (!remote) return showToast("章节已被删除，当前编辑仍保留，请复制另存。");
+    const comparisonRevision = state.editorRevision;
+    const dialog = document.querySelector("#betaDialog");
     document.querySelector("#betaTitle").textContent = "保存冲突：请选择保留内容";
-    betaBody().innerHTML = `<div class="beta-diff"><section>本窗口草稿<pre>${escapeHtml(state.quill.getText())}</pre></section><section>已保存版本<pre>${escapeHtml(remote.content)}</pre></section></div><button id="keepLocal" class="primary-button">以当前草稿保存（先保留远端快照）</button><button id="keepRemote" class="quiet-button">使用已保存版本</button>`; openDialog("betaDialog");
-    document.querySelector("#keepLocal").onclick = async e => {
+    betaBody().innerHTML = `<div class="beta-diff">
+      <section>本窗口草稿<strong>${escapeHtml(document.querySelector("#chapterTitleInput").value)}</strong><pre>${escapeHtml(state.quill.getText())}</pre></section>
+      <section>已保存版本<strong>${escapeHtml(remote.title)}</strong><pre>${escapeHtml(remote.content)}</pre></section>
+    </div><button id="keepLocal" class="primary-button">保存本窗口已编辑的字段</button><button id="keepRemote" class="quiet-button">使用已保存版本</button>`;
+    openDialog("betaDialog");
+    document.querySelector("#keepLocal").onclick = async () => {
       if (!stillEditing()) return betaMessage("当前章节已切换，请重新打开冲突比较。");
-      const submitted = structuredClone(state.quill.getContents());
-      e.target.disabled = true;
+      const buttons = [...dialog.querySelectorAll("button:enabled")];
+      const keepOpen = (event) => event.preventDefault();
+      for (const button of buttons) button.disabled = true;
+      dialog.addEventListener("cancel", keepOpen);
       try {
-        await request(`/api/works/${work.id}/chapters/${chapterId}/revisions`, { method: "POST", body: JSON.stringify({ baseRevision: remote.revision, name: "并发合并前" }) });
-        const r = await request(`/api/works/${work.id}/chapters/${chapterId}`, { method: "PATCH", body: JSON.stringify({ baseRevision: remote.revision, richContent: submitted }) });
+        const saved = await saveChapterNow({ workId, chapterId, revision: remote.revision });
+        if (saved && stillEditing()) closeDialog("betaDialog");
+      } catch (error) {
         if (!stillEditing()) return;
-        // Do not reload the editor over typing performed while the save was in flight.
-        state.work.chapters[state.work.chapters.findIndex(c => c.id === chapterId)] = r.chapter;
-        state.editorDirty = JSON.stringify(state.quill.getContents()) !== JSON.stringify(submitted);
-        renderChapters(); renderHeader(); closeDialog("betaDialog");
-        if (state.editorDirty) showToast("已保存比较稿；保存期间的新输入仍保留，请继续保存。");
-      } catch(error) { betaMessage(error.message); } finally { e.target.disabled = false; }
+        if (error.status === 409) await showSaveConflict(workId, chapterId);
+        betaMessage(error.message);
+      } finally {
+        for (const button of buttons) button.disabled = false;
+        dialog.removeEventListener("cancel", keepOpen);
+      }
     };
     document.querySelector("#keepRemote").onclick = () => {
       if (!stillEditing()) return;
-      if (JSON.stringify(state.quill.getContents()) !== JSON.stringify(localDelta) && !confirm("比较期间又有新输入。确定放弃本窗口内容，使用已保存版本？")) return;
-      state.editorDirty = false; state.work = work; loadChapterIntoEditor(); closeDialog("betaDialog");
+      if (state.editorRevision !== comparisonRevision && !confirm("比较期间又有新输入。确定放弃本窗口内容，使用已保存版本？")) return;
+      state.work = work;
+      loadChapterIntoEditor();
+      closeDialog("betaDialog");
     };
-  }).catch(error => showToast(error.message));
+  } catch (error) {
+    if (stillEditing()) showToast(error.message);
+  }
 }

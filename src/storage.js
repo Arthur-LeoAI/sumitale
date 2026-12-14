@@ -122,11 +122,12 @@ function createSnapshotStore({ filePath, read, update }) {
 
   // Atomic read-modify-write of one story. `mutator(work)` changes the story
   // in place; whatever it returns is the result. Throwing changes nothing.
-  function transactWork(workId, mutator) {
+  function transactWork(workId, mutator, taskGuard) {
     if (typeof mutator !== "function") {
       throw new TypeError("transactWork requires a mutator function");
     }
     return transact((database) => {
+      if (taskGuard) taskGuard.check(database.tasks?.find(task => task.id === taskGuard.id));
       const work = database.works.find((candidate) => candidate.id === workId);
       if (!work) throw appError("WORK_NOT_FOUND");
       return mutator(work);

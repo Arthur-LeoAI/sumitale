@@ -31,8 +31,10 @@ const { createAccountStore } = require("./src/account-store");
 const { accountPagePath, createHostedAuth } = require("./src/hosted-auth");
 const { createTaskService, taskContext } = require("./src/tasks");
 const { createBetaApi } = require("./src/beta-api");
+const { DEFAULT_DAILY_TOKEN_LIMIT, reserveAiUsage } = require("./src/ai-usage");
+const { consumeTextStream } = require("./src/provider-sse");
 const { normalizeTemporalFact, selectTemporalFacts, invalidateDependencies, classifyConflict, adjudicateConflict } = require("./src/temporal");
-const { createWorkspaceService, upgradeWorkspace, normalizeScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, fail } = require("./src/workspace");
+const { createWorkspaceService, upgradeWorkspace, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, makeHunks, mergeHunks, fail } = require("./src/workspace");
 const {
   PROVIDERS,
   applyDeepSeekThinking,
@@ -111,14 +113,14 @@ const COVER_HISTORY_LIMIT = 16;
 const DEFAULT_COVER_PATH = "/assets/writing-workspace.png";
 const COVER_MAX_BYTES = 25 * 1024 * 1024;
 const WALLPAPER_MAX_BYTES = 25 * 1024 * 1024;
-const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
+const BACKUP_MAX_BYTES = 64 * 1024 * 1024;
 const BACKUP_MAX_COVER_BYTES = 40 * 1024 * 1024;
 // Backups are written with the brand-neutral codename; files made before the
 // rename ("motai-backup", "墨台-…") are still read.
 const BACKUP_FORMAT = `${require("./shared/brand.json").codename}-backup`;
 const LEGACY_BACKUP_FORMATS = new Set(["motai-backup"]);
 const SAFETY_BACKUP_REASONS = { "自动": "auto", "恢复前": "before-restore" };
-const SAFETY_BACKUP_PATTERN = new RegExp(`^${require("./shared/brand.json").codename}-auto-\\d{14}\\.backup\\.json$`);
+const SAFETY_BACKUP_PATTERN = new RegExp(`^${require("./shared/brand.json").codename}-(auto|before-restore)-\\d{14}(?:-[a-zA-Z0-9]+)?\\.backup\\.json$`);
 const LEGACY_SAFETY_BACKUP_PATTERN = /^墨台-自动-\d{14}\.motai-backup\.json$/u;
 const BACKUP_VERSION = 1;
 const AUTOMATIC_BACKUP_INTERVAL_MS = 12 * 60 * 60 * 1000;
@@ -140,7 +142,7 @@ const workspaceContext = new AsyncLocalStorage();
 const accountRuntimes = new Map();
 
 function createRuntime(store, directory) {
-  const workspace = createWorkspaceService(store, directory);
+  const workspace = createWorkspaceService(store, directory, scheduleAutomaticBackup);
   const tasks = createTaskService(store, async input => input.kind === "review" ? reviewChapterTask(input) : input.kind === "extract" ? extractManuscriptTask(input) : createConstrainedGeneration(input));
   return {
     store, directory, workspace, tasks,
@@ -303,11 +305,11 @@ async function readOwnerDb(ownerId) {
 }
 
 // One story changed inside a storage transaction.
-function transactStoredWork(workId, mutator) {
+function transactStoredWork(workId, mutator, taskGuard) {
   return runtime().store.transactWork(workId, (stored) => {
     Object.assign(stored, upgradeDatabase({ schemaVersion: DATABASE_SCHEMA_VERSION, works: [stored] }).db.works[0]);
     return mutator(stored);
-  });
+  }, taskGuard);
 }
 
 // The whole database. Only for backup and restore, which act on everything.
@@ -1222,71 +1224,99 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-async function buildBackupPayload() {
-  const db = await readDb();
+function backupTooLarge() {
+  return appError("BACKUP_TOO_LARGE", { limitMiB: BACKUP_MAX_BYTES / (1024 * 1024) });
+}
+
+function serializeBackup(payload) {
+  const json = JSON.stringify(payload);
+  if (Buffer.byteLength(json) > BACKUP_MAX_BYTES) throw backupTooLarge();
+  return json;
+}
+
+async function writeBackupFile(target, contents) {
+  const temporary = path.join(path.dirname(target), `${createId("restore")}.tmp`);
+  try {
+    await fsp.writeFile(temporary, contents, { flag: "wx" });
+    await fsp.rename(temporary, target);
+  } finally {
+    await fsp.unlink(temporary).catch(() => undefined);
+  }
+}
+
+const BACKUP_MARKDOWN_IMAGE = /(!\[[^\]\r\n]*\]\()(\/data\/covers\/[^)\s]+)(\))/gu;
+
+function mapChapterImages(chapter, mapUrl) {
+  const mapMarkdown = text => String(text || "").replace(BACKUP_MARKDOWN_IMAGE, (_, start, url, end) => `${start}${mapUrl(url)}${end}`);
+  chapter.content = mapMarkdown(chapter.content);
+  if (!Array.isArray(chapter.richContent?.ops)) return;
+  chapter.richContent.ops = chapter.richContent.ops.map(op => {
+    if (typeof op?.insert === "string") return { ...op, insert: mapMarkdown(op.insert) };
+    if (typeof op?.insert?.image === "string") return { ...op, insert: { ...op.insert, image: mapUrl(op.insert.image) } };
+    return op;
+  });
+}
+
+async function buildBackupPayload({ allowMissing = false } = {}) {
+  const db = cloneJson(await readDb());
+  const missing = { historyIds: [], imageNames: [] };
   const history = {};
-  for (const work of db.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
-    for (const revision of chapter.revisions || []) {
-      history[revision.id] = { workId: work.id, chapter: await runtime().workspace.readSnapshot(work, chapter, revision.id) };
+  const fileNames = new Set();
+  const collectImage = (url) => {
+    const fileName = localCoverFileName(url);
+    if (fileName) fileNames.add(fileName);
+    return url;
+  };
+
+  for (const work of db.works) {
+    collectImage(work.cover);
+    for (const item of normalizeCoverHistory(work.coverHistory)) collectImage(item.cover);
+    for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
+      mapChapterImages(chapter, collectImage);
+      const available = [];
+      for (const revision of chapter.revisions || []) {
+        try {
+          const snapshot = await runtime().workspace.readSnapshot(work, chapter, revision.id);
+          mapChapterImages(snapshot, collectImage);
+          history[revision.id] = { workId: work.id, chapter: snapshot };
+          available.push(revision);
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+          missing.historyIds.push(revision.id);
+        }
+      }
+      chapter.revisions = available;
     }
   }
   const covers = {};
   let totalCoverBytes = 0;
 
-  for (const work of db.works || []) {
-    const fileNames = new Set([localCoverFileName(work?.cover)]);
-    for (const item of normalizeCoverHistory(work?.coverHistory)) {
-      fileNames.add(localCoverFileName(item.cover));
+  for (const fileName of fileNames) {
+    let buffer;
+    try {
+      buffer = await fsp.readFile(path.join(runtime().covers, fileName));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      missing.imageNames.push(fileName);
+      continue;
     }
-    for (const chapter of work?.chapters || []) {
-      const matcher = /!\[[^\]]*\]\((\/data\/covers\/illustration-[^)\s]+)\)/giu;
-      for (const match of String(chapter?.content || "").matchAll(matcher)) {
-        fileNames.add(localCoverFileName(match[1]));
-      }
-    }
-
-    for (const fileName of fileNames) {
-      if (!fileName || covers[fileName]) {
-        continue;
-      }
-
-      const filePath = path.join(runtime().covers, fileName);
-      let buffer;
-      try {
-        buffer = await fsp.readFile(filePath);
-      } catch (error) {
-        if (error.code === "ENOENT") {
-          continue;
-        }
-        throw error;
-      }
-
-      if (!buffer.length || buffer.length > COVER_MAX_BYTES) {
-        const error = appError("BACKUP_LOCAL_IMAGE_MISSING", { fileName });
-        throw error;
-      }
-
-      totalCoverBytes += buffer.length;
-      if (totalCoverBytes > BACKUP_MAX_COVER_BYTES) {
-        const error = appError("BACKUP_IMAGES_TOO_LARGE");
-        throw error;
-      }
-
-      covers[fileName] = {
-        mime: imageMimeForExtension(path.extname(fileName)),
-        data: buffer.toString("base64")
-      };
-    }
+    if (!buffer.length || buffer.length > COVER_MAX_BYTES) fail("BACKUP_LOCAL_IMAGE_MISSING", { fileName });
+    totalCoverBytes += buffer.length;
+    if (totalCoverBytes > BACKUP_MAX_COVER_BYTES) fail("BACKUP_IMAGES_TOO_LARGE");
+    covers[fileName] = { mime: imageMimeForExtension(path.extname(fileName)), data: buffer.toString("base64") };
   }
 
+  const incomplete = missing.historyIds.length || missing.imageNames.length;
+  if (incomplete && !allowMissing) fail("BACKUP_FILES_UNAVAILABLE", missing);
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     createdAt: nowIso(),
     appVersion: PACKAGE_VERSION,
-    database: cloneJson(db),
+    database: cloneJson({ ...db, usage: [], receipts: [], settings: { ...db.settings, dailyTokenLimit: undefined } }),
     covers,
-    history
+    history,
+    ...(incomplete ? { missing } : {})
   };
 }
 
@@ -1337,12 +1367,13 @@ function normalizeBackupPayload(value) {
 }
 
 async function createSafetyBackup(reason) {
-  const payload = await buildBackupPayload();
+  const payload = await buildBackupPayload({ allowMissing: true });
   const backupDir = path.join(runtime().directory, "backups");
   await fsp.mkdir(backupDir, { recursive: true });
-  const filePath = path.join(backupDir, `${brand.codename}-${SAFETY_BACKUP_REASONS[reason] || "manual"}-${backupTimestamp()}.backup.json`);
-  await fsp.writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  return filePath;
+  const suffix = createId("backup").split("_")[1];
+  const filePath = path.join(backupDir, `${brand.codename}-${SAFETY_BACKUP_REASONS[reason]}-${backupTimestamp()}-${suffix}.backup.json`);
+  await writeBackupFile(filePath, serializeBackup(payload));
+  return { filePath, missing: payload.missing };
 }
 
 async function listAutomaticBackups() {
@@ -1358,7 +1389,7 @@ async function listAutomaticBackups() {
   }
 
   const backups = await Promise.all(entries
-    .filter((entry) => entry.isFile() && (SAFETY_BACKUP_PATTERN.test(entry.name) || LEGACY_SAFETY_BACKUP_PATTERN.test(entry.name)))
+    .filter((entry) => entry.isFile() && (SAFETY_BACKUP_PATTERN.exec(entry.name)?.[1] === "auto" || LEGACY_SAFETY_BACKUP_PATTERN.test(entry.name)))
     .map(async (entry) => {
       const filePath = path.join(backupDir, entry.name);
       const stats = await fsp.stat(filePath);
@@ -1410,61 +1441,54 @@ async function restoreBackupPayload(value, ownerId) {
       if (!/^revision_[a-zA-Z0-9]+$/.test(revision.id) || !item || item.workId !== work.id || item.chapter?.id !== chapter.id) fail("BACKUP_HISTORY_INVALID");
     }
   }
-  const restoreBase = (await readDb()).storeRevision;
+  const current = await readDb();
   const previousBackup = await createSafetyBackup("恢复前");
   await fsp.mkdir(runtime().workspace.historyDir, { recursive: true });
-  for (const work of backup.database.works) for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
-    for (const revision of chapter.revisions || []) {
-      const original = history[revision.id]; const nextId = createId("revision");
-      await fsp.writeFile(path.join(runtime().workspace.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
-      revision.id = nextId;
-    }
-  }
   for (const task of backup.database.tasks || []) if (!["completed", "failed", "cancelled", "interrupted"].includes(task.status)) task.status = "interrupted";
   await fsp.mkdir(runtime().covers, { recursive: true });
   const coverPathMap = new Map();
 
   for (const [fileName, buffer] of Object.entries(backup.covers)) {
     const extension = path.extname(fileName).toLowerCase();
-    const restoredName = `restore-${backupTimestamp()}-${createId("cover").slice(-8)}${extension}`;
-    await fsp.writeFile(path.join(runtime().covers, restoredName), buffer);
+    const restoredName = `restore-${createHash("sha256").update(buffer).digest("hex")}${extension}`;
+    await writeBackupFile(path.join(runtime().covers, restoredName), buffer);
     coverPathMap.set(fileName, `${COVER_URL_PREFIX}/${restoredName}`);
   }
 
+  const mapCover = (url) => coverPathMap.get(localCoverFileName(url)) ?? url;
   for (const work of backup.database.works) {
     if (!work || typeof work !== "object") {
       continue;
     }
     if (ownerId) work.ownerId = ownerId;
-    const fileName = localCoverFileName(work.cover);
-    if (fileName && coverPathMap.has(fileName)) {
-      work.cover = coverPathMap.get(fileName);
-    }
-    work.coverHistory = normalizeCoverHistory(work.coverHistory).map((item) => {
-      const itemFileName = localCoverFileName(item.cover);
-      return itemFileName && coverPathMap.has(itemFileName)
-        ? { ...item, cover: coverPathMap.get(itemFileName) }
-        : item;
-    });
+    work.cover = mapCover(work.cover);
+    work.coverHistory = normalizeCoverHistory(work.coverHistory).map(item => ({ ...item, cover: mapCover(item.cover) }));
     ensureCoverHistory(work);
-    for (const chapter of work.chapters || []) {
-      const rewriteLocalCoverPath = (input) => String(input || "").replace(/\/data\/covers\/([^\s)]+)/g, (full, name) => {
-        const original = validateBackupCoverName(name);
-        return original && coverPathMap.has(original) ? coverPathMap.get(original) : full;
-      });
-      chapter.content = rewriteLocalCoverPath(chapter.content);
-      if (chapter.richContent && Array.isArray(chapter.richContent.ops)) {
-        chapter.richContent.ops = chapter.richContent.ops.map((op) => typeof op?.insert === "string"
-          ? { ...op, insert: rewriteLocalCoverPath(op.insert) }
-          : op);
+    for (const chapter of [...work.chapters, ...(work.deletedChapters || [])]) {
+      mapChapterImages(chapter, mapCover);
+      for (const revision of chapter.revisions || []) {
+        const original = cloneJson(history[revision.id]);
+        const snapshot = original.chapter;
+        snapshot.richContent = snapshot.richContent ? normalizeRichContent(snapshot.richContent) : plainTextToRichContent(snapshot.content);
+        mapChapterImages(snapshot, mapCover);
+        const nextId = createId("revision");
+        await fsp.writeFile(path.join(runtime().workspace.historyDir, `${nextId}.json`), JSON.stringify(original), { flag: "wx" });
+        revision.id = nextId;
+        revision.hash = createHash("sha256").update(JSON.stringify(snapshot.richContent)).digest("hex");
       }
     }
   }
 
-  backup.database.storeRevision = restoreBase;
+  // A manuscript restore must neither erase charges made since the backup nor
+  // install quota or request records supplied by an uploaded file.
+  backup.database.storeRevision = current.storeRevision;
+  backup.database.usage = current.usage;
+  backup.database.receipts = current.receipts;
+  backup.database.settings = { ...backup.database.settings, dailyTokenLimit: current.settings?.dailyTokenLimit ?? DEFAULT_DAILY_TOKEN_LIMIT };
   await writeDb(backup.database, { automaticBackup: false });
   return {
-    previousBackup: path.basename(previousBackup),
+    previousBackup: path.basename(previousBackup.filePath),
+    ...(previousBackup.missing ? { previousBackupMissing: previousBackup.missing } : {}),
     workCount: backup.database.works.length,
     coverCount: coverPathMap.size
   };
@@ -1685,59 +1709,86 @@ function limitText(text, maxLength) {
   return `${value.slice(0, Math.floor(maxLength * 0.35))}\n\n...[中间内容已省略]...\n\n${value.slice(-Math.floor(maxLength * 0.65))}`;
 }
 
-async function fetchAiJson(url, apiKey, requestBody, signal) {
-  if (url.endsWith("/chat/completions")) requestBody = applyDeepSeekThinking(requestBody);
+async function meteredAiRequest(url, apiKey, requestBody, signal, read, context = {}) {
+  const isChat = url.endsWith("/chat/completions");
+  const unit = url.endsWith("/images/generations") ? "image" : "text";
+  if (isChat) requestBody = applyDeepSeekThinking(requestBody);
   const ctx = taskContext.getStore();
   if (ctx?.signal) signal = signal ? AbortSignal.any([signal, ctx.signal]) : ctx.signal;
-  const usageId = createId("usage"), started = Date.now();
-  const reserved = JSON.stringify(requestBody).length + Number(requestBody.max_tokens || requestBody.max_output_tokens || 0);
-  const dailyTokenLimit = (await runtime().store.readDocument("settings", "dailyTokenLimit")) ?? 200000;
-  await runtime().store.transactRecords("usage", usage => {
-    const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
-    const used = usage.filter(u => u.day === day).reduce((n, u) => n + (u.totalTokens ?? u.reserved), 0);
-    if (used + reserved > dailyTokenLimit) fail("AI_DAILY_LIMIT_REACHED");
-    usage.push({ id: usageId, day, taskId: ctx?.taskId || "", workId: ctx?.workId || "", stage: ctx?.stage || "other", model: requestBody.model, reserved, status: "pending", createdAt: nowIso() });
+  signal?.throwIfAborted();
+  const requestJson = JSON.stringify(requestBody);
+  const finish = await reserveAiUsage(runtime().store, {
+    unit, model: requestBody.model, reserved: Buffer.byteLength(requestJson) + Number(requestBody.max_tokens || requestBody.max_output_tokens || 0),
+    taskId: ctx?.taskId, workId: ctx?.workId || context.workId, stage: ctx?.stage || context.stage, requestId: context.requestId
   });
-  const finishUsage = async values => runtime().store.transactRecords("usage", usage => { const u = usage.find(u => u.id === usageId); Object.assign(u, values, { durationMs: Date.now() - started }); });
-  let response;
+
+  const reported = {};
+  const reportUsage = (payload) => {
+    const parsed = parseTextResponse(isChat ? "deepseek" : "openai", payload);
+    if (parsed.responseId) reported.responseId = parsed.responseId;
+    if (parsed.model) reported.model = parsed.model;
+    const usage = payload?.usage;
+    const valid = value => Number.isSafeInteger(value) && value >= 0;
+    const input = isChat ? usage?.prompt_tokens : usage?.input_tokens;
+    const output = isChat ? usage?.completion_tokens : usage?.output_tokens;
+    if (valid(usage?.total_tokens) || (valid(input) && valid(output))) Object.assign(reported, parsed.usage);
+  };
+
+  let result;
+  let requested = false;
   try {
-    response = await fetch(url, {
+    signal?.throwIfAborted();
+    requested = true;
+    const response = await fetch(url, {
       method: "POST",
       signal,
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(requestBody)
+      body: requestJson
     });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      reportUsage(payload);
+      throw providerHttpError(response.status, url, payload);
+    }
+    result = await read(response, reportUsage);
   } catch (error) {
-    await finishUsage({ status: "unknown", errorCategory: error.name });
-    throw networkError(error, url) || error;
+    const failure = (signal?.aborted && signal.reason?.status ? signal.reason : null) || networkError(error, url) || error;
+    await finish({ ...reported, status: signal?.aborted ? "interrupted" : "failed", errorCategory: failure.code || failure.name,
+      ...(!requested ? { totalTokens: 0 } : {}) });
+    throw failure;
   }
+  await finish({ ...reported, status: "completed", errorCategory: "" });
+  return result;
+}
 
-  const payload = await response.json().catch(() => ({}));
-  const parsedUsage = parseTextResponse(url.endsWith("/chat/completions") ? "deepseek" : "openai", payload);
-  await finishUsage({ status: response.ok ? "completed" : "failed", responseId: parsedUsage.responseId, model: payload.model || requestBody.model,
-    ...(payload.usage ? parsedUsage.usage : response.ok ? {} : { totalTokens: 0 }), errorCategory: response.ok ? "" : `http_${response.status}` });
-  if (!response.ok) {
-    const detail = payload.error?.message || payload.message || `AI request failed with status ${response.status}`;
-    const code = response.status === 401
+function providerHttpError(status, url, payload) {
+  const detail = String(payload?.error?.message || payload?.message || `AI request failed with status ${status}`);
+  const code = status === 401
       ? "AI_AUTH_FAILED"
-      : response.status === 403
+      : status === 403
       ? "AI_FORBIDDEN"
-      : response.status === 429
+      : status === 429
       ? "AI_RATE_LIMITED"
-      : url.includes("/images/generations") && response.status === 404
+      : url.includes("/images/generations") && status === 404
       ? "AI_IMAGE_ENDPOINT_UNSUPPORTED"
-      : response.status === 404
+      : status === 404
       ? "AI_ENDPOINT_MISMATCH"
       : detail.includes("model")
       ? "AI_MODEL_UNAVAILABLE"
       : "AI_UPSTREAM_ERROR";
-    throw appError(code, { detail }, { status: response.status });
-  }
+  return appError(code, { detail }, { status });
+}
 
-  return payload;
+function fetchAiJson(url, apiKey, requestBody, signal, context) {
+  return meteredAiRequest(url, apiKey, requestBody, signal, async (response, reportUsage) => {
+    const payload = await response.json();
+    reportUsage(payload);
+    if (payload?.error) throw providerHttpError(502, url, payload);
+    return payload;
+  }, context);
 }
 
 function getImageModel() {
@@ -2230,7 +2281,7 @@ async function testAiConnection(providerValue) {
   }
 }
 
-async function callOpenAiWriter(body) {
+async function callOpenAiWriter(body, requestId) {
   const config = getAiConfig(true);
   const apiKey = config.apiKey;
   const model = config.model;
@@ -2247,6 +2298,7 @@ async function callOpenAiWriter(body) {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
+  const usageContext = { workId: body.work?.id, stage: "writing", requestId };
   const prompt = buildAiPrompt(body);
   const english = normalizeStoryLanguage(body.work?.language) === "en";
   const systemText = english
@@ -2266,7 +2318,7 @@ async function callOpenAiWriter(body) {
         ],
         max_tokens: config.maxOutputTokens,
         temperature
-      }, controller.signal);
+      }, controller.signal, usageContext);
       text = extractChatText(payload);
     } else {
       const requestBody = {
@@ -2303,7 +2355,7 @@ async function callOpenAiWriter(body) {
         requestBody.text = { verbosity: "medium" };
       }
 
-      payload = await fetchAiJson(`${config.baseUrl}/responses`, apiKey, requestBody, controller.signal);
+      payload = await fetchAiJson(`${config.baseUrl}/responses`, apiKey, requestBody, controller.signal, usageContext);
       text = extractResponseText(payload);
     }
 
@@ -2332,8 +2384,9 @@ function parseJsonObject(text) {
 }
 
 function continuityContextText(context, english = false) {
+  const label = (fact) => [fact.strength, fact.scope === "belief" ? (english ? "viewpoint character's belief" : "视角人物的认知") : ""].filter(Boolean).join(english ? ", " : "，");
   if (english) {
-    const facts = context.canonFacts.map((fact) => `- [${fact.strength}] ${fact.predicate}: ${fact.value || fact.objectId}`).join("\n");
+    const facts = context.canonFacts.map((fact) => `- [${label(fact)}] ${fact.predicate}: ${fact.value || fact.objectId}`).join("\n");
     const memories = context.chapterMemories.map((memory) => `- Chapter ${memory.chapterOrder + 1}: ${memory.summary}${memory.timeLabel ? ` (when: ${memory.timeLabel})` : ""}`).join("\n");
     return [
       "Established facts (hard: must not be broken; soft: keep where possible):",
@@ -2342,7 +2395,7 @@ function continuityContextText(context, english = false) {
       memories || "- No chapter summaries yet"
     ].join("\n");
   }
-  const facts = context.canonFacts.map((fact) => `- [${fact.strength}] ${fact.predicate}：${fact.value || fact.objectId}`).join("\n");
+  const facts = context.canonFacts.map((fact) => `- [${label(fact)}] ${fact.predicate}：${fact.value || fact.objectId}`).join("\n");
   const memories = context.chapterMemories.map((memory) => `- 第${memory.chapterOrder + 1}章：${memory.summary}${memory.timeLabel ? `（时间：${memory.timeLabel}）` : ""}`).join("\n");
   return [
     "已确认事实（hard 不得违反，soft 尽量保持）：",
@@ -2510,8 +2563,8 @@ async function reviewChapterTask(input) {
   if (!chapter) fail("CHAPTER_NOT_FOUND"); ensureVersion(chapter.revision, input.baseRevision);
   const task = taskContext.getStore(); if (task) { task.stage = "review"; await task.update({ status: "checking" }); }
   const context = selectContinuityContext(work, chapter.id);
-  const scene = chapter.scenes?.[0];
-  context.canonFacts = selectTemporalFacts(continuityFacts(work), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
+  const scene = chapter.scenes?.length === 1 && !chapter.scenes[0].needsRelocation ? chapter.scenes[0] : null;
+  context.canonFacts = selectTemporalFacts(continuityFacts(work, chapter.id), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
   const analysis = await analyzeGeneratedText(work, { ...chapter, content: "" }, chapter.content, context);
   task?.signal.throwIfAborted();
   return runtime().workspace.mutate(work.id, chapter.id, input.baseRevision, (w, c) => {
@@ -2521,7 +2574,7 @@ async function reviewChapterTask(input) {
     c.chapterMemory.context = { chapterVersions: context.chapterMemoryChapterIds.map(id => ({ id, revision: w.chapters.find(c => c.id === id)?.revision })), factVersions: context.canonFacts.map(f => ({ id: f.id, revision: f.sourceRevision })) };
     w.canonProposals.push(proposal);
     return { chapter: c, work: w, proposal, conflicts: analysis.conflicts };
-  });
+  }, task?.guard);
 }
 
 function selectedGenerationOutput(record) {
@@ -2541,8 +2594,7 @@ async function createConstrainedGeneration(body) {
     throw error;
   }
   if (body.baseRevision !== undefined) ensureVersion(chapter.revision, body.baseRevision);
-  const scene = body.sceneId ? chapter.scenes.find(s => s.id === body.sceneId) : null;
-  if (body.sceneId && (!scene || scene.needsRelocation)) fail("SCENE_NEEDS_RELOCATION");
+  const scene = resolveGenerationScene(chapter, body);
   if (body.baseRevision === undefined && body.baseChapterUpdatedAt && body.baseChapterUpdatedAt !== chapter.updatedAt) {
     const error = appError("CHAPTER_STALE");
     throw error;
@@ -2551,11 +2603,12 @@ async function createConstrainedGeneration(body) {
   const mode = normalizeText(body.mode) || "continue";
   if (mode === "scene" && !normalizeText(body.instruction)) fail("PLAIN_ACCOUNT_REQUIRED");
   const context = selectContinuityContext(work, chapter.id, { maxFacts: 240, recentChapterCount: 4 });
-  context.canonFacts = selectTemporalFacts(continuityFacts(work), { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
+  const facts = continuityFacts(work, chapter.id);
+  context.canonFacts = selectTemporalFacts(facts, { storyTime: scene?.storyTime ?? null, readerOrder: work.chapters.findIndex(c => c.id === chapter.id), povId: scene?.povId || "" });
   // Facts the writer left out: named in the request, or unticked in the chapter's brief. Hard facts always stay.
   const excludeFactIds = Array.isArray(body.excludeFactIds) ? body.excludeFactIds : Array.isArray(chapter.briefExcluded) ? chapter.briefExcluded : [];
   // Judged by each fact's own strength: selection softens facts without a place in story time.
-  const hardFactIds = new Set(continuityFacts(work).filter(f => f.strength === "hard").map(f => f.id));
+  const hardFactIds = new Set(facts.filter(f => f.strength === "hard").map(f => f.id));
   if (excludeFactIds.length) context.canonFacts = context.canonFacts.filter(f => !excludeFactIds.includes(f.id) || hardFactIds.has(f.id));
   context.canonFactIds = context.canonFacts.map(f => f.id);
   const baseContentHash = hashChapterContent(chapter);
@@ -2566,9 +2619,10 @@ async function createConstrainedGeneration(body) {
   const style = writingStyles.findStyle(styleId, await readUserStyles(work.ownerId));
   const styleText = writingStyles.styleInstruction(style, normalizeStoryLanguage(work.language) === "en");
   const extraInstruction = [scene ? `场景要求：${JSON.stringify(scene)}` : "", `作品写作偏好：${JSON.stringify(work.writingPreferences || {})}`, styleText, body.contextNotes ? `作者补充资料：${String(body.contextNotes).slice(0, 8000)}` : ""].filter(Boolean).join("\n");
+  const authorInstruction = normalizeText(body.instruction);
   // For a scene, the writer's account is its own section of the prompt.
-  const account = mode === "scene" ? normalizeText(body.instruction) : "";
-  const baseInstruction = [normalizeText(body.instruction), extraInstruction].filter(Boolean).join("\n");
+  const account = mode === "scene" ? authorInstruction : "";
+  const baseInstruction = [authorInstruction, extraInstruction].filter(Boolean).join("\n");
   let instruction = baseInstruction;
   const task = taskContext.getStore();
 
@@ -2580,6 +2634,7 @@ async function createConstrainedGeneration(body) {
       result = await callOpenAiWriter({
         mode,
         instruction,
+        authorInstruction,
         account,
         extraInstruction,
         selectedText: String(body.selectedText || ""),
@@ -2648,7 +2703,7 @@ async function createConstrainedGeneration(body) {
     currentWork.generationRecords.push(record);
     if (proposal) currentWork.canonProposals.push(proposal);
     currentWork.updatedAt = completedAt;
-  });
+  }, task?.guard);
 
   return { generation: record, text: selectedGenerationOutput(record), canAccept: canAcceptGeneration(record), fallback: false };
 }
@@ -2715,61 +2770,7 @@ function buildLocalChatReply(work, input) {
   return `我在。我们先不用急着填满所有设定。关于《${work.title || "未命名作品"}》，你现在最想解决的是开头怎么抓人、人物为什么行动，还是整条主线怎么推进？`;
 }
 
-function upstreamAiError(response, payload = {}) {
-  const detail = payload?.error?.message || payload?.message || `AI request failed with status ${response.status}`;
-  const code = response.status === 401 ? "AI_AUTH_FAILED" : response.status === 429 ? "AI_RATE_LIMITED" : "AI_UPSTREAM_ERROR";
-  return appError(code, { detail }, { status: response.status });
-}
-
-function extractStreamDelta(payload) {
-  const chatDelta = payload?.choices?.[0]?.delta?.content;
-  if (typeof chatDelta === "string") {
-    return chatDelta;
-  }
-  if (Array.isArray(chatDelta)) {
-    return chatDelta.map((part) => part?.text || part?.content || "").join("");
-  }
-  if (payload?.type === "response.output_text.delta" && typeof payload.delta === "string") {
-    return payload.delta;
-  }
-  return "";
-}
-
-async function consumeSseResponse(response, onDelta) {
-  const reader = response.body?.getReader();
-  if (!reader) {
-    return "";
-  }
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let output = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-    const lines = buffer.split(/\r?\n/);
-    buffer = done ? "" : lines.pop() || "";
-    for (const line of lines) {
-      if (!line.startsWith("data:")) {
-        continue;
-      }
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") {
-        continue;
-      }
-      const delta = extractStreamDelta(JSON.parse(data));
-      if (delta) {
-        output += delta;
-        onDelta(delta);
-      }
-    }
-    if (done) {
-      break;
-    }
-  }
-  return output;
-}
-
-async function callConversationStream(work, chat, onDelta, signal) {
+async function callConversationStream(work, chat, onDelta, signal, requestId) {
   const config = getAiConfig(true);
   const latestUserMessage = [...chat.messages].reverse().find((message) => message.role === "user");
   if (isTestAiEnabled()) {
@@ -2796,7 +2797,8 @@ async function callConversationStream(work, chat, onDelta, signal) {
       messages,
       max_tokens: config.maxOutputTokens,
       temperature: temperatureFromBoldness(getWorkBoldness(work)),
-      stream: true
+      stream: true,
+      stream_options: { include_usage: true }
     }
     : {
       model: config.model,
@@ -2808,27 +2810,23 @@ async function callConversationStream(work, chat, onDelta, signal) {
       stream: true
     };
   const endpoint = config.endpoint === "chat" ? "/chat/completions" : "/responses";
-  const response = await fetch(`${config.baseUrl}${endpoint}`, {
-    method: "POST",
-    signal,
-    headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify(config.endpoint === "chat" ? applyDeepSeekThinking(requestBody) : requestBody)
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw upstreamAiError(response, payload);
-  }
-  const contentType = response.headers.get("content-type") || "";
-  if (!contentType.includes("text/event-stream")) {
-    const payload = await response.json();
-    const text = config.endpoint === "chat" ? extractChatText(payload) : extractResponseText(payload);
-    if (text) {
-      onDelta(text);
+  return meteredAiRequest(`${config.baseUrl}${endpoint}`, config.apiKey, requestBody, signal, async (response, reportUsage) => {
+    if (response.headers.get("content-type")?.includes("text/event-stream")) {
+      const text = await consumeTextStream(response, config.endpoint, onDelta, reportUsage);
+      return { text, provider: config.provider, warning: "" };
     }
+    const payload = await response.json();
+    reportUsage(payload);
+    const text = config.endpoint === "chat" ? extractChatText(payload) : extractResponseText(payload);
+    if (text) onDelta(text);
+    if (payload?.error || payload?.status === "failed") throw appError("AI_UPSTREAM_ERROR", { detail: "" });
+    const finishReason = payload?.choices?.[0]?.finish_reason;
+    if ((payload?.status && payload.status !== "completed") || (finishReason && finishReason !== "stop")) {
+      throw appError("AI_STREAM_INCOMPLETE");
+    }
+    if (!text) throw appError("AI_EMPTY_RESPONSE");
     return { text, provider: config.provider, warning: "该供应商未返回流式内容，已使用兼容模式。" };
-  }
-  const text = await consumeSseResponse(response, onDelta);
-  return { text, provider: config.provider, warning: "" };
+  }, { workId: work.id, stage: "conversation", requestId });
 }
 
 function sendSseEvent(res, event, payload) {
@@ -2836,6 +2834,116 @@ function sendSseEvent(res, event, payload) {
     return;
   }
   res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+function aiRequestId(value) {
+  const id = value ?? createId("request");
+  if (typeof id !== "string" || !/^[a-zA-Z0-9._:-]{1,120}$/.test(id)) throw appError("REQUEST_ID_REQUIRED");
+  return id;
+}
+
+async function handleConversationMessage(req, res, work, chatId) {
+  const body = await readBody(req, 64 * 1024);
+  const input = String(body.content || "").trim().slice(0, 20000);
+  if (!input && !body.retryOf) throw appError("MESSAGE_EMPTY");
+  const requestId = aiRequestId(body.requestId);
+
+  const store = runtime().store;
+  const receiptId = `chat:${requestId}`;
+  const timeoutMs = getAiConfig(false).timeoutMs;
+  const expiresAt = Date.now() + timeoutMs + 60_000;
+  await store.transactRecords("receipts", receipts => {
+    const previous = receipts.find(receipt => receipt.id === receiptId);
+    if (previous) {
+      if (previous.workId !== work.id || previous.chatId !== chatId) throw appError("REQUEST_ID_REUSED");
+      throw appError("AI_REQUEST_ALREADY_HANDLED", { userMessageId: previous.userMessageId, assistantMessageId: previous.assistantMessageId });
+    }
+    if (receipts.some(receipt => receipt.workId === work.id && receipt.chatId === chatId && receipt.expiresAt > Date.now())) {
+      throw appError("CHAT_REPLY_IN_PROGRESS");
+    }
+    receipts.push({ id: receiptId, workId: work.id, chatId, expiresAt });
+  });
+
+  const controller = new AbortController();
+  const closed = () => controller.abort(appError("GENERATION_STOPPED"));
+  res.once("close", closed);
+  if (res.destroyed) closed();
+  const timeout = setTimeout(() => controller.abort(appError("AI_TIMEOUT", { url: "" })), timeoutMs);
+  const assistantMessage = createMessage("assistant", "");
+  let userMessageId;
+  let output = "";
+  const saveReply = async status => transactStoredWork(work.id, stored => {
+    const chat = ensureAiWorkspace(stored).chats.find(item => item.id === chatId);
+    if (!chat) throw appError("CHAT_NOT_FOUND");
+    assistantMessage.content = output;
+    assistantMessage.status = status;
+    if (!chat.messages.some(message => message.id === assistantMessage.id)) chat.messages.push(assistantMessage);
+    chat.updatedAt = nowIso();
+    stored.updatedAt = chat.updatedAt;
+  });
+  try {
+    const turn = await transactStoredWork(work.id, stored => {
+      assertOwner(req.user, stored);
+      const workspace = ensureAiWorkspace(stored);
+      const chat = workspace.chats.find(item => item.id === chatId);
+      if (!chat) throw appError("CHAT_NOT_FOUND");
+      const lastUser = chat.messages.findLast(message => message.role === "user");
+      if (body.retryOf && body.retryOf !== lastUser?.id) throw appError("CHAT_RETRY_UNAVAILABLE");
+      const userMessage = body.retryOf ? lastUser : createMessage("user", input);
+      if (!body.retryOf) chat.messages.push(userMessage);
+      if (chat.title === "新对话" || chat.messages.filter(message => message.role === "user").length === 1) {
+        chat.title = autoChatTitle(userMessage.content);
+      }
+      workspace.activeChatId = chat.id;
+      chat.updatedAt = nowIso();
+      stored.updatedAt = chat.updatedAt;
+      return { work: stored, chat, userMessage };
+    });
+    userMessageId = turn.userMessage.id;
+    scheduleAutomaticBackup();
+    controller.signal.throwIfAborted();
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive", "X-Accel-Buffering": "no"
+    });
+    sendSseEvent(res, "meta", { userMessageId: turn.userMessage.id, assistantMessageId: assistantMessage.id, chatTitle: turn.chat.title });
+    const result = await callConversationStream(turn.work, turn.chat, delta => {
+      output += delta;
+      sendSseEvent(res, "delta", { text: delta });
+    }, controller.signal, requestId);
+    output ||= result.text;
+    await saveReply("complete");
+    sendSseEvent(res, "done", { message: assistantMessage, provider: result.provider, warning: result.warning || "" });
+  } catch (error) {
+    if (!res.headersSent) throw error;
+    let partial = null;
+    if (output) {
+      try {
+        await saveReply("interrupted");
+        partial = assistantMessage;
+      } catch {
+        // The text already sent can still be recovered from this browser.
+        error = appError("INTERNAL_ERROR");
+      }
+    }
+    const failure = toErrorResponse(error.status ? error : appError("AI_UPSTREAM_ERROR", { detail: "" }));
+    sendSseEvent(res, "error", { ...failure.body.error, status: failure.status, retryable: true, partialMessage: partial });
+  } finally {
+    clearTimeout(timeout);
+    res.off("close", closed);
+    await store.transactRecords("receipts", receipts => {
+      const receipt = receipts.find(item => item.id === receiptId);
+      if (receipt) {
+        delete receipt.expiresAt;
+        if (userMessageId) {
+          receipt.userMessageId = userMessageId;
+          receipt.assistantMessageId = assistantMessage.id;
+        }
+      }
+    });
+    if (res.headersSent && !res.writableEnded && !res.destroyed) res.end();
+  }
+  return true;
 }
 
 // The conversation the draft is asked from, so details discussed but not yet
@@ -3199,66 +3307,7 @@ async function handleStudioWorkspaceApi(req, res, parts, db, work) {
       return true;
     }
     if (req.method === "POST" && parts.length === 7 && parts[5] === "messages" && parts[6] === "stream") {
-      const body = await readBody(req);
-      // Retrying the latest turn answers the user message that is already
-      // saved instead of saving the same words a second time.
-      const lastUserMessage = [...chat.messages].reverse().find((message) => message.role === "user");
-      const retryTarget = body.retryOf && lastUserMessage?.id === body.retryOf ? lastUserMessage : null;
-      const content = retryTarget ? retryTarget.content : String(body.content || "").trim().slice(0, 20000);
-      if (!content) {
-        sendError(res, "MESSAGE_EMPTY");
-        return true;
-      }
-      const userMessage = retryTarget || createMessage("user", content, { retryOf: body.retryOf });
-      const assistantMessage = createMessage("assistant", "");
-      if (!retryTarget) chat.messages.push(userMessage);
-      if (chat.title === "新对话" || chat.messages.filter((message) => message.role === "user").length === 1) {
-        chat.title = autoChatTitle(content);
-      }
-      workspace.activeChatId = chat.id;
-      chat.updatedAt = nowIso();
-      work.updatedAt = chat.updatedAt;
-      await writeDb(db);
-
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no"
-      });
-      sendSseEvent(res, "meta", { userMessageId: userMessage.id, assistantMessageId: assistantMessage.id, chatTitle: chat.title });
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), getAiConfig(false).timeoutMs);
-      res.once("close", () => controller.abort());
-      let output = "";
-      try {
-        const result = await callConversationStream(work, chat, (delta) => {
-          output += delta;
-          sendSseEvent(res, "delta", { text: delta });
-        }, controller.signal);
-        assistantMessage.content = output || result.text;
-        assistantMessage.status = "complete";
-        chat.messages.push(assistantMessage);
-        chat.updatedAt = nowIso();
-        await writeDb(db);
-        sendSseEvent(res, "done", { message: assistantMessage, provider: result.provider, warning: result.warning || "" });
-      } catch (error) {
-        if (output) {
-          assistantMessage.content = output;
-          assistantMessage.status = "interrupted";
-          chat.messages.push(assistantMessage);
-          chat.updatedAt = nowIso();
-          await writeDb(db);
-        }
-        const failure = error.name === "AbortError" ? toErrorResponse(appError("GENERATION_STOPPED")) : toErrorResponse(error.status ? error : appError("AI_UPSTREAM_ERROR", { detail: "" }));
-        sendSseEvent(res, "error", { ...failure.body.error, status: failure.status, retryable: true, partialMessage: output ? assistantMessage : null });
-      } finally {
-        clearTimeout(timeout);
-        if (!res.writableEnded && !res.destroyed) {
-          res.end();
-        }
-      }
-      return true;
+      return handleConversationMessage(req, res, work, chatId);
     }
     if (req.method === "POST" && parts.length === 6 && parts[5] === "proposals") {
       const body = await readBody(req);
@@ -3290,7 +3339,8 @@ async function handleStudioWorkspaceApi(req, res, parts, db, work) {
       return true;
     }
     if (req.method === "POST" && parts.length === 6 && parts[5] === "revert") {
-      revertArtifactProposal(work, proposal);
+      const body = await readBody(req);
+      revertArtifactProposal(work, proposal, body.sectionKeys);
       work.updatedAt = nowIso();
       await writeDb(db);
       sendJson(res, 200, { proposal, storyBible: work.storyBible });
@@ -3356,7 +3406,7 @@ async function handleAiApi(req, res, parts) {
       const work = findWork(db, requestedWorkId);
       const chapter = work && findChapter(work, normalizeText(body.chapterId || body.chapter?.id));
       if (!work || !chapter) return sendError(res, "WORK_OR_CHAPTER_NOT_FOUND");
-      result = await callOpenAiWriter({ ...body, work, chapter });
+      result = await callOpenAiWriter({ ...body, work, chapter }, aiRequestId(body.requestId));
     }
     return sendJson(res, 200, result);
   }
@@ -3435,6 +3485,28 @@ function createSampleWork(language, ownerId) {
   return work;
 }
 
+async function saveNewWork(res, db, work, resumeId) {
+  if (resumeId !== undefined) {
+    if (typeof resumeId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(resumeId)) {
+      return sendError(res, "BAD_REQUEST");
+    }
+    // Both tabs name the same row. The store's expectedVersion check allows
+    // only one create, and neither the premise nor the account is in the URL.
+    const key = createHash("sha256").update(JSON.stringify([work.ownerId, resumeId])).digest("hex");
+    work.id = `work_${key.slice(0, 32)}`;
+  }
+  db.works.unshift(work);
+  try {
+    await writeDb(db);
+  } catch (error) {
+    if (resumeId === undefined || error.code !== "WORK_UPDATED_ELSEWHERE") throw error;
+    const existing = await runtime().store.getWork(work.id);
+    if (!existing || existing.ownerId !== work.ownerId) throw error;
+    return sendJson(res, 200, { work: existing });
+  }
+  return sendJson(res, 201, { work });
+}
+
 async function handleApi(req, res, url) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (await handleAccountApi(req, res, parts, url)) return;
@@ -3507,16 +3579,29 @@ async function handleApi(req, res, url) {
     }
 
     if (req.method === "GET" && parts.length === 2) {
-      const payload = await buildBackupPayload();
+      const payload = await buildBackupPayload({ allowMissing: url.searchParams.get("allowMissing") === "1" });
       return sendDownload(res, {
         mime: "application/json; charset=utf-8",
-        buffer: Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8"),
+        buffer: Buffer.from(serializeBackup(payload), "utf8"),
         fileName: `${brand.name.default}-backup-${backupTimestamp()}.json`
       });
     }
 
+    if (req.method === "GET" && parts.length === 4 && parts[2] === "files") {
+      let name;
+      try { name = decodeURIComponent(parts[3]); } catch { return sendError(res, "NOT_FOUND"); }
+      if (!SAFETY_BACKUP_PATTERN.test(name) && !LEGACY_SAFETY_BACKUP_PATTERN.test(name)) return sendError(res, "NOT_FOUND");
+      try {
+        const buffer = await fsp.readFile(path.join(runtime().directory, "backups", name));
+        return sendDownload(res, { mime: "application/json; charset=utf-8", buffer, fileName: name });
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        return sendError(res, "NOT_FOUND");
+      }
+    }
+
     if (req.method === "POST" && parts.length === 3 && parts[2] === "restore") {
-      const body = await readBody(req, BACKUP_MAX_BYTES, "BACKUP_TOO_LARGE");
+      const body = await readBody(req, BACKUP_MAX_BYTES, backupTooLarge());
       const result = await restoreBackupPayload(body, req.user.kind === "local-dev" ? undefined : req.user.id);
       return sendJson(res, 200, { ok: true, ...result });
     }
@@ -3548,17 +3633,13 @@ async function handleApi(req, res, url) {
     // A copy of the built-in sample story in the requested language.
     const body = await readBody(req, 16 * 1024);
     const work = createSampleWork(normalizeStoryLanguage(body.language), req.user.id);
-    db.works.unshift(work);
-    await writeDb(db);
-    return sendJson(res, 201, { work });
+    return saveNewWork(res, db, work, body.resumeId);
   }
 
   if (req.method === "POST" && parts.length === 2) {
     const body = await readBody(req);
     const work = createWorkRecord(body, req.user.id);
-    db.works.unshift(work);
-    await writeDb(db);
-    return sendJson(res, 201, { work });
+    return saveNewWork(res, db, work, body.resumeId);
   }
 
   const workId = parts[2];
@@ -4853,15 +4934,16 @@ function pickFreshLocalDraft(sourceText, drafts) {
 function buildLocalAiDraft(body) {
   const work = body.work || {};
   const chapter = body.chapter || {};
+  const english = normalizeStoryLanguage(work.language) === "en";
   const mode = normalizeText(body.mode) || "continue";
-  const instruction = normalizeText(body.instruction);
+  const instruction = normalizeText(body.authorInstruction ?? body.instruction);
   const selectedText = String(body.selectedText || "").trim();
   const sourceText = selectedText || String(chapter.content || "").trim();
   const storyBible = normalizeStoryBible(work.storyBible);
   const chapterTitle = chapter.title || "当前章节";
   const chapterPlanMatch = findRelevantChapterPlan(storyBible.chapterPlan, chapterTitle);
 
-  if (isSuperSeminarySystemFanfic(work)) {
+  if (!english && isSuperSeminarySystemFanfic(work)) {
     if (mode === "title") {
       return /第一章|开头/.test(chapterTitle) ? "我叫葛小伦！！！" : "银河之力的新变量";
     }
@@ -4923,7 +5005,6 @@ function buildLocalAiDraft(body) {
   }
 
   if (mode === "scene") {
-    const english = normalizeStoryLanguage(work.language) === "en";
     const beats = (normalizeText(body.account) || instruction).split(english ? /(?<=[.!?])\s+/u : /(?<=[。！？!?])/u).map((item) => item.trim()).filter(Boolean);
     const detail = english
       ? ["The light had not yet reached the water.", "Neither of them looked away first.", "Somewhere behind them a rope creaked against the post."]
@@ -4940,9 +5021,14 @@ function buildLocalAiDraft(body) {
     return sentences.filter((_sentence, index) => index % 2 === 0 || sentences.length < 4).join("").trim();
   }
 
-  const protagonist = normalizeText(storyBible.characters).split(/[：:\n]/)[0] || "主角";
+  const protagonist = normalizeText(storyBible.characters).split(/[：:\n]/)[0] || (english ? "The main character" : "主角");
   const focus = limitText(instruction || chapterPlanMatch || work.premise || storyBible.conflict || "眼前正在发生的变化", 72);
-  const continuationDrafts = [
+  const continuationDrafts = english ? [
+    `${protagonist} went over the evidence once more. One detail had been easy to miss the first time, and it changed what could be done next.`,
+    `A noise outside interrupted ${protagonist}. Whoever was there had stopped just short of knocking. There was still time to decide whether to answer.`,
+    `${protagonist} had nearly put the clues in order when one of them stopped making sense. The safest choice now had a cost that had been easy to overlook.`,
+    `Things had not gone as planned. ${protagonist} could wait and see what happened next, but somebody else would make the first move.`
+  ] : [
     `${protagonist}没有马上作出决定，而是重新核对手中的线索。关于“${focus}”的细节里，有一处此前被忽略的矛盾正变得越来越清晰。`,
     `门外突然传来的动静打断了${protagonist}的思考。新的变化没有给人留下准备时间，也迫使他把“${focus}”从猜测变成下一步必须验证的行动。`,
     `${protagonist}刚把现有线索串联起来，局面便出现了新的偏差。原本安全的选择开始显露代价，而“${focus}”背后的压力也第一次真正落到现实中。`,
@@ -5121,7 +5207,7 @@ function createAppServer() {
   if ((useAccounts || process.env.RENDER === "true") && STORAGE_BACKEND !== "postgres") {
     throw new Error("NOVEL_STUDIO_STORAGE=postgres is required for hosted Sumitale");
   }
-  const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson }) : null;
+  const hosted = useAccounts ? createHostedAuth({ store: accountStore, env: process.env, readBody, sendJson, sendError }) : null;
   const accountFiles = hosted && new Map([
     ["/account", path.join(PUBLIC_DIR, "account.html")],
     ["/account/", path.join(PUBLIC_DIR, "account.html")],
@@ -5158,6 +5244,7 @@ function createAppServer() {
         }
         if (req.method === "GET" && route === "/auth/callback") return await hosted.callback(req, res, url);
         if (route.startsWith("/api/auth/")) return await hosted.handle(req, res, url);
+        if (safe && /^\/locales\/(en|zh-CN)\.json$/.test(route)) return await serveLocale(res, url);
         const accountFile = safe && accountFiles.get(route);
         if (accountFile) {
           if (route === "/account" || route === "/account/") {

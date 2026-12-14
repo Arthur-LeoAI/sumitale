@@ -147,7 +147,7 @@ export function ThreeWays({ workId, language, getEditor, disabled }: {
               <span className="caps">{variant.label}</span>
               <p className="way-text" lang={language}>{variant.text}</p>
               {variant.why ? <p className="muted way-why" lang={language} data-testid="way-why">{variant.why}</p> : null}
-              <button type="button" className="btn primary" onClick={() => use(variant)} data-testid="way-use">{t("ways.use")}</button>
+              <button type="button" className="btn primary" disabled={disabled} onClick={() => use(variant)} data-testid="way-use">{t("ways.use")}</button>
             </article>
           ))}
           <button type="button" className="btn quiet" onClick={() => setAsked(null)} data-testid="ways-keep">{t("ways.keep")}</button>

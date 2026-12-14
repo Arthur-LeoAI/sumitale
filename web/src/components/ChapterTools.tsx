@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { errorText } from "../api";
+import { castApi, type Entity } from "../castApi";
 import { formatRelativeTime } from "../format";
 import { usePreferences } from "../preferences";
 import type { WriteContext } from "../pages/Write";
@@ -77,15 +78,14 @@ export function HistoryPanel({ context }: { context: WriteContext }) {
     setComparing({ revision, text: result.chapter.content });
   });
 
-  const restore = (revision: Revision) => act(async () => {
-    await context.flush();
+  const restore = (revision: Revision) => act(() => context.withLockedManuscript(async () => {
     await request(`${chapterBase(work.id, chapter.id)}/revisions/${encodeURIComponent(revision.id)}/restore`, {
       method: "POST",
       body: JSON.stringify({ baseRevision: context.currentChapter().revision })
     });
     setComparing(null);
     await context.reload();
-  }, t("history.restored"));
+  }), t("history.restored"));
 
   const label = (revision: Revision) =>
     revision.name || t(`history.sources.${SOURCES.has(revision.source) ? revision.source : "auto"}`);
@@ -122,7 +122,7 @@ export function HistoryPanel({ context }: { context: WriteContext }) {
             </div>
           </div>
           <div className="draft-actions">
-            <button type="button" className="btn primary" disabled={busy} onClick={() => void restore(comparing.revision)} data-testid="version-restore">{t("history.restore")}</button>
+            <button type="button" className="btn primary" disabled={busy || context.busy} onClick={() => void restore(comparing.revision)} data-testid="version-restore">{t("history.restore")}</button>
             <button type="button" className="btn quiet" onClick={() => setComparing(null)}>{t("ideate.cancel")}</button>
           </div>
           <p className="muted assist-hint">{t("history.restoreNote")}</p>
@@ -177,6 +177,7 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
   const { t } = useTranslation();
   const { work, chapter } = context;
   const [scenes, setScenes] = useState<Scene[]>([]);
+  const [characters, setCharacters] = useState<Entity[]>([]);
   const [editing, setEditing] = useState<{ index: number; scene: Scene } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -187,25 +188,35 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapter.id, chapter.revision]);
 
+  useEffect(() => {
+    let active = true;
+    setCharacters([]);
+    castApi.canon(work.id).then(({ canon }) => {
+      if (active) setCharacters(canon.entities.filter(entity => entity.type === "character"));
+    }).catch((cause) => { if (active) setError(errorText(t, cause)); });
+    return () => { active = false; };
+  }, [work.id, t]);
+
   async function saveScenes(next: Scene[]) {
     setBusy(true);
     setError("");
     try {
-      await context.flush();
-      // The scene list was read with these revisions; if another window changed
-      // the chapter or its plan since, the server refuses (409) instead of
-      // overwriting it, and the panel reloads.
-      const saved = await request<{ chapter: { scenes?: Scene[] } }>(`${chapterBase(work.id, chapter.id)}/scenes`, {
-        method: "PATCH",
-        body: JSON.stringify({ baseRevision: context.currentChapter().revision, structureRevision: context.currentWork().structureRevision, scenes: next })
-      }).catch(async (cause) => {
+      await context.withLockedManuscript(async () => {
+        // The scene list was read with these revisions; if another window changed
+        // the chapter or its plan since, the server refuses (409) instead of
+        // overwriting it, and the panel reloads.
+        const saved = await request<{ chapter: { scenes?: Scene[] } }>(`${chapterBase(work.id, chapter.id)}/scenes`, {
+          method: "PATCH",
+          body: JSON.stringify({ baseRevision: context.currentChapter().revision, structureRevision: context.currentWork().structureRevision, scenes: next })
+        }).catch(async (cause) => {
+          await context.reload();
+          throw cause;
+        });
+        // Scene edits do not move the chapter's revision, so show what the server kept.
+        setScenes(structuredClone(saved.chapter?.scenes ?? next));
+        setEditing(null);
         await context.reload();
-        throw cause;
       });
-      // Scene edits do not move the chapter's revision, so show what the server kept.
-      setScenes(structuredClone(saved.chapter?.scenes ?? next));
-      setEditing(null);
-      await context.reload();
     } catch (cause) {
       setError(errorText(t, cause));
     } finally {
@@ -278,6 +289,19 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
               <input id={`scene-${key}`} className="field" maxLength={key === "timeLabel" ? 240 : 4000} value={editing.scene[key]} lang={work.language} onChange={(event) => set(key, event.target.value)} data-testid={`scene-${key}`} />
             </div>
           ))}
+          <div className="scene-field">
+            <label className="caps" htmlFor="scene-pov">{t("scenes.fields.pov")}</label>
+            <select id="scene-pov" className="field" value={editing.scene.povId} onChange={(event) => set("povId", event.target.value)} data-testid="scene-pov">
+              <option value="">{t("scenes.noPov")}</option>
+              {editing.scene.povId && !characters.some(entity => entity.id === editing.scene.povId)
+                ? <option value={editing.scene.povId}>{t("scenes.unavailablePov")}</option> : null}
+              {characters.map(entity => <option key={entity.id} value={entity.id}>{entity.name}</option>)}
+            </select>
+          </div>
+          <div className="scene-field">
+            <label className="caps" htmlFor="scene-story-time">{t("scenes.fields.storyTime")}</label>
+            <input id="scene-story-time" className="field" type="number" step="any" value={editing.scene.storyTime ?? ""} onChange={(event) => set("storyTime", Number.isFinite(event.target.valueAsNumber) ? event.target.valueAsNumber : null)} data-testid="scene-story-time" />
+          </div>
           <label className="scene-check">
             <input type="checkbox" checked={editing.scene.flashback} onChange={(event) => set("flashback", event.target.checked)} data-testid="scene-flashback" />
             {t("scenes.fields.flashback")}
@@ -293,7 +317,7 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
             <button type="button" className="btn quiet" onClick={useSelection} data-testid="scene-use-selection">{t("scenes.useSelection")}</button>
           </div>
           <div className="draft-actions">
-            <button type="submit" className="btn primary" disabled={busy} data-testid="scene-save">{t("ideate.save")}</button>
+            <button type="submit" className="btn primary" disabled={busy || context.busy} data-testid="scene-save">{t("ideate.save")}</button>
             <button type="button" className="btn quiet" onClick={() => setEditing(null)}>{t("ideate.cancel")}</button>
           </div>
         </form>
@@ -310,10 +334,10 @@ export function ScenesPanel({ context }: { context: WriteContext }) {
             {scene.goal ? <div className="muted" lang={work.language} data-testid="scene-row-goal">{scene.goal}</div> : null}
             {scene.needsRelocation ? <div className="notice">{t("scenes.needsPlace")}</div> : null}
             <div className="draft-actions">
-              <button type="button" className="btn quiet" disabled={busy} onClick={() => setEditing({ index, scene: structuredClone(scene) })} data-testid="scene-edit">{t("scenes.edit")}</button>
-              <button type="button" className="btn quiet" disabled={busy || index === 0} onClick={() => move(index, -1)} aria-label={t("scenes.moveUp", { title: scene.title })} data-testid="scene-up">↑</button>
-              <button type="button" className="btn quiet" disabled={busy || index === scenes.length - 1} onClick={() => move(index, 1)} aria-label={t("scenes.moveDown", { title: scene.title })} data-testid="scene-down">↓</button>
-              <button type="button" className="btn quiet" disabled={busy} onClick={() => remove(index)} data-testid="scene-delete">{t("ideate.delete")}</button>
+              <button type="button" className="btn quiet" disabled={busy || context.busy} onClick={() => setEditing({ index, scene: structuredClone(scene) })} data-testid="scene-edit">{t("scenes.edit")}</button>
+              <button type="button" className="btn quiet" disabled={busy || context.busy || index === 0} onClick={() => move(index, -1)} aria-label={t("scenes.moveUp", { title: scene.title })} data-testid="scene-up">↑</button>
+              <button type="button" className="btn quiet" disabled={busy || context.busy || index === scenes.length - 1} onClick={() => move(index, 1)} aria-label={t("scenes.moveDown", { title: scene.title })} data-testid="scene-down">↓</button>
+              <button type="button" className="btn quiet" disabled={busy || context.busy} onClick={() => remove(index)} data-testid="scene-delete">{t("ideate.delete")}</button>
             </div>
           </li>
         ))}

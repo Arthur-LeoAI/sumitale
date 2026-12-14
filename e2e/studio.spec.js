@@ -308,6 +308,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     } else {
       await id(page, "toggle-chapters-button").click();
       await expect(id(page, "chapter-sidebar")).toBeHidden();
+      await expect(id(page, "editor-save-state")).toHaveAttribute("data-state", "saved");
       await page.reload();
       await id(page, "nav-editor").click();
       await expect(id(page, "chapter-sidebar")).toBeHidden();

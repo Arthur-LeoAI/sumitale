@@ -174,6 +174,42 @@ test("an AI draft is kept part by part, undone, and discarded", async ({ page, r
   await expect(page.getByTestId("draft-card").first()).toHaveAttribute("data-status", "discarded");
 });
 
+test("an older draft's undo keeps newer material and lets the writer undo unaffected fields", async ({ page, request }) => {
+  expectedFailures.get(page).push(409);
+  const workId = await newStory(request, { title: "The harbour", premise: "A lighthouse keeper receives a letter." });
+  const workPath = `/api/works/${workId}`;
+  await page.goto(`/app/works/${workId}/ideate`);
+  await page.getByTestId("draft-outline").click();
+  const draft = page.getByTestId("draft-card");
+  const section = (key) => draft.locator(`[data-key="${key}"]`).getByTestId("draft-section-checkbox");
+  await draft.getByTestId("draft-keep").click();
+  await expect(draft).toHaveAttribute("data-status", "applied");
+  await expect(section("logline")).toBeChecked();
+  await expect(section("outline")).toBeChecked();
+
+  const newer = "The author rewrote the core concept in another window.";
+  const storyBible = async () => (await (await request.get(workPath)).json()).work.storyBible;
+  expect((await request.patch(workPath, { data: { storyBible: { ...await storyBible(), logline: newer } } })).ok()).toBeTruthy();
+  const before = await storyBible();
+  expect(before.outline).toBeTruthy();
+
+  await draft.getByTestId("draft-undo").click();
+  const conflict = draft.getByTestId("draft-field-conflict");
+  await expect(conflict).toContainText("Core concept");
+  expect(await storyBible()).toEqual(before);
+  await conflict.getByRole("button", { name: "Cancel" }).click();
+  await expect(conflict).toBeHidden();
+
+  await draft.getByTestId("draft-undo").click();
+  await conflict.getByTestId("draft-undo-unaffected").click();
+  await expect(conflict).toBeHidden();
+  await expect(section("logline")).toBeChecked();
+  await expect(section("outline")).not.toBeChecked();
+  const saved = await storyBible();
+  expect(saved.logline).toBe(newer);
+  expect(saved.outline).toBe("");
+});
+
 test("conversations can be started, switched, renamed and deleted", async ({ page, request }) => {
   const workId = await newStory(request, { title: "Threads" });
   await page.goto(`/app/works/${workId}/ideate`);
@@ -323,6 +359,30 @@ test("retrying after a reply fails does not save the question twice", async ({ p
   const { chats } = await (await request.get(`/api/works/${workId}/chats`)).json();
   const saved = chats.find((chat) => chat.messages.some((message) => message.content === "Only once, please"));
   expect(saved.messages.filter((message) => message.role === "user")).toHaveLength(1);
+});
+
+test("retrying after losing a completed response recovers the saved exchange", async ({ page, request }) => {
+  const workId = await newStory(request, { title: "Lost response" });
+  await page.goto(`/app/works/${workId}/ideate`);
+  expectedFailures.get(page).push(409);
+  const requestIds = [];
+  await page.route("**/messages/stream", async route => {
+    requestIds.push(route.request().postDataJSON().requestId);
+    if (requestIds.length > 1) return route.continue();
+    const saved = await route.fetch();
+    expect(await saved.text()).toContain("event: done");
+    await route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+  });
+  await page.getByTestId("chat-input").fill("Recover this exchange.");
+  await page.getByTestId("chat-send").click();
+  await expect(page.getByTestId("chat-failure")).toBeVisible();
+  await page.getByTestId("chat-retry").click();
+  await expect(assistantReplies(page)).toHaveCount(1);
+  await expect(page.getByTestId("chat-failure")).toHaveCount(0);
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[1]).toBe(requestIds[0]);
+  const { chats } = await (await request.get(`/api/works/${workId}/chats`)).json();
+  expect(chats[0].messages.map(message => message.role)).toEqual(["user", "assistant"]);
 });
 
 test("someone new named in the conversation can be added to Cast after checking a draft", async ({ page, request }) => {

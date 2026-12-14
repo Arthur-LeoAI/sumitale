@@ -311,7 +311,9 @@ const PROMPT_LABELS = Object.freeze({
     location: "Where",
     setup: "Setup",
     setupOpen: "not paid off yet",
+    setupPayoff: "to be paid off in this chapter",
     setupPaid: "paid off",
+    setupUndated: "payoff chapter unspecified",
     card: { want: "Wants", obstacle: "In the way / fears", change: "Becomes", appearance: "Looks", voice: "Speaks", secret: "Secret", background: "Background", atmosphere: "Atmosphere", occupants: "Who is here", assets: "Holds", fear: "Fears", purpose: "What it does", origin: "Where it comes from", cost: "Cost or limit", exception: "Exception" },
     kinds: { family: "family", friend: "friends", lover: "lovers", mentor: "mentor of", rival: "rivals", enemy: "enemies", ally: "allies", custom: "connected" },
     groups: { character: "Characters", location: "Places", faction: "Factions", item: "Things", rule: "Rules of the world", relation: "Relationships" }
@@ -330,7 +332,9 @@ const PROMPT_LABELS = Object.freeze({
     location: "地点",
     setup: "伏笔",
     setupOpen: "尚未回收",
+    setupPayoff: "本章回收",
     setupPaid: "已回收",
+    setupUndated: "未指定回收章节",
     card: { want: "想要", obstacle: "阻碍/害怕", change: "结局时的变化", appearance: "外貌", voice: "说话方式", secret: "秘密", background: "背景", atmosphere: "氛围", occupants: "谁在这里", assets: "手里有什么", fear: "害怕", purpose: "用途", origin: "来历", cost: "代价或限制", exception: "例外" },
     kinds: { family: "家人", friend: "朋友", lover: "恋人", mentor: "师徒（前者为师）", rival: "对手", enemy: "敌人", ally: "盟友", custom: "有关联" },
     groups: { character: "人物", location: "地点", faction: "势力", item: "物品", rule: "世界规则", relation: "人物关系" }
@@ -384,12 +388,13 @@ function relationDescription(relation, labels) {
 // - An event is known to the reader from the chapter that tells it. An event
 //   with no live chapter is the author's plan and yields no fact, so writing
 //   cannot reveal it early.
-// - A setup is a foreshadowing fact from the chapter where it is planted;
-//   a dropped one yields nothing, a paid one is recorded as resolved.
-function deriveCanonFacts(work) {
+// - A setup is visible from its planting chapter. Its payoff wording is
+//   relative to the chapter being written, even if the writer already marked it paid.
+function deriveCanonFacts(work, chapterId) {
   const canon = normalizeCanonObjects(work?.canon);
   const labels = promptLabels(work?.language);
   const chapterOrder = new Map((Array.isArray(work?.chapters) ? work.chapters : []).map((chapter, index) => [chapter?.id, index]));
+  const targetOrder = chapterId === undefined ? Infinity : (chapterOrder.get(chapterId) ?? -1);
   const names = new Map(canon.entities.map((entity) => [entity.id, entity.name]));
   const events = new Map(canon.events.map((event) => [event.id, event]));
   const base = { strength: "hard", status: "active", scope: "truth", storyFrom: null, storyUntil: null, readerOrder: null, objectId: "", sourceChapterId: "" };
@@ -457,19 +462,30 @@ function deriveCanonFacts(work) {
     return anchor.kind === "chapter" ? anchor.id : events.get(anchor.id)?.chapterId || "";
   };
   for (const setup of canon.setups) {
-    const chapterId = anchorChapter(setup.plantedIn);
-    if (setup.status === "dropped" || !chapterOrder.has(chapterId)) continue;
+    const plantedChapter = anchorChapter(setup.plantedIn);
+    const plantedOrder = chapterOrder.get(plantedChapter);
+    if (setup.status === "dropped" || plantedOrder === undefined || plantedOrder > targetOrder) continue;
+    const payoffOrder = chapterOrder.get(anchorChapter(setup.paidOffIn));
+    const validPayoff = payoffOrder !== undefined && payoffOrder >= plantedOrder;
+    let setupPhase = "open";
+    if (validPayoff && payoffOrder === targetOrder) setupPhase = "payoff";
+    else if (setup.status === "paid") {
+      if (targetOrder === Infinity || (validPayoff && payoffOrder < targetOrder)) setupPhase = "paid";
+      else if (!setup.paidOffIn) setupPhase = "undated";
+    }
+    const setupLabel = { open: labels.setupOpen, payoff: labels.setupPayoff, paid: labels.setupPaid, undated: labels.setupUndated }[setupPhase];
     facts.push({
       ...base,
       id: derivedFactId("setup", setup.id),
       category: "foreshadowing",
       subjectId: "",
       predicate: labels.setup,
-      value: `${setup.description} (${setup.status === "paid" ? labels.setupPaid : labels.setupOpen})`,
+      value: `${setup.description} (${setupLabel})`,
       strength: "soft",
-      status: setup.status === "paid" ? "resolved" : "active",
-      readerOrder: chapterOrder.get(chapterId),
-      sourceChapterId: chapterId,
+      status: setupPhase === "paid" ? "resolved" : "active",
+      setupPhase,
+      readerOrder: plantedOrder,
+      sourceChapterId: plantedChapter,
       sourceRevision: setup.revision,
       derivedFrom: { kind: "setup", id: setup.id }
     });
@@ -497,9 +513,9 @@ function deriveCanonFacts(work) {
 
 // Everything the consistency checks and the writing context select from:
 // stored facts first, then the facts derived from structured objects.
-function continuityFacts(work) {
+function continuityFacts(work, chapterId) {
   const stored = Array.isArray(work?.canon?.facts) ? work.canon.facts : [];
-  return [...stored, ...deriveCanonFacts(work)];
+  return [...stored, ...deriveCanonFacts(work, chapterId)];
 }
 
 // Ids of the derived facts whose text depends on the given object. An

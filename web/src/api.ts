@@ -18,26 +18,31 @@ export class ApiError extends Error {
   }
 }
 
-export function signInUrl(next = "/app/") {
-  return `/account/?${new URLSearchParams({ next })}`;
+export function signInUrl(next = "/app/", locale = document.documentElement.lang) {
+  return `/account/?${new URLSearchParams({ next, locale })}`;
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function requestResponse(path: string, init: RequestInit = {}): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...init.headers } });
   } catch (cause) {
     throw new ApiError(0, "NETWORK_UNREACHABLE", cause instanceof Error ? cause.message : "Network error");
   }
-  const body = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
     const error = body?.error ?? {};
     if (response.status === 401 && error.code === "AUTH_REQUIRED") {
       window.location.assign(signInUrl(window.location.pathname + window.location.search + window.location.hash));
     }
     throw new ApiError(response.status, error.code ?? "INTERNAL_ERROR", error.message ?? `HTTP ${response.status}`, error.params ?? {});
   }
-  return body as T;
+  return response;
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await requestResponse(path, init);
+  return await response.json().catch(() => ({})) as T;
 }
 
 export function errorText(t: TFunction, error: unknown): string {
@@ -90,5 +95,5 @@ export const api = {
   updatePreferences: (patch: Partial<Pick<Preferences, "uiLocale" | "theme">> & { welcomed?: true }) =>
     request<{ preferences: Preferences }>("/api/me/preferences", { method: "PATCH", body: JSON.stringify(patch) }),
   listWorks: () => request<{ works: WorkSummary[] }>("/api/works"),
-  createWork: (work: NewWork) => request<{ work: { id: string } }>("/api/works", { method: "POST", body: JSON.stringify(work) })
+  createWork: (work: NewWork, resumeId?: string) => request<{ work: { id: string } }>("/api/works", { method: "POST", body: JSON.stringify({ ...work, resumeId }) })
 };

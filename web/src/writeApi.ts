@@ -47,7 +47,7 @@ const send = (method: string, data: unknown): RequestInit => ({ method, body: JS
 export const writeApi = {
   work: (workId: string) => request<{ work: Work }>(base(workId)),
   addChapter: (workId: string) => request<{ chapter: Chapter; work: Work }>(`${base(workId)}/chapters`, send("POST", {})),
-  saveChapter: (workId: string, chapterId: string, baseRevision: number, change: { title?: string; richContent?: RichContent; status?: string; planning?: Partial<ChapterPlanning> }) =>
+  saveChapter: (workId: string, chapterId: string, baseRevision: number, change: { title?: string; richContent?: RichContent; status?: string; planning?: Partial<ChapterPlanning>; preservePreviousContent?: boolean }) =>
     request<{ chapter: Chapter; work: Work }>(chapterPath(workId, chapterId), send("PATCH", { ...change, baseRevision })),
   deleteChapter: (workId: string, chapter: Chapter) =>
     request<{ work: Work }>(chapterPath(workId, chapter.id), send("DELETE", { baseRevision: chapter.revision })),

@@ -177,6 +177,15 @@ test("derived wording follows the story language", () => {
   assert.equal(facts.find((fact) => fact.id === "derived:setup:s1").predicate, "伏笔");
 });
 
+test("an undated payoff is not treated as already resolved in a chapter", () => {
+  const work = story();
+  const find = (facts) => facts.find((fact) => fact.id === "derived:setup:s2");
+  assert.equal(find(deriveCanonFacts(work)).status, "resolved");
+  const forChapter = find(deriveCanonFacts(work, "c1"));
+  assert.equal(forChapter.status, "active");
+  assert.equal(forChapter.value, "The harbour bell (payoff chapter unspecified)");
+});
+
 test("derived facts obey story time and reader order like any other fact", () => {
   const facts = continuityFacts(story());
   const select = (options) => ids(selectTemporalFacts(facts, options));

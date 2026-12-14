@@ -1,10 +1,11 @@
 "use strict";
 const { createId, nowIso, normalizeStoryLanguage, normalizeChapterPlanning, STORY_FOCUSES } = require("./domain");
 const { plainTextToRichContent, normalizeRichContent, richContentToMarkdown } = require("./studio");
-const { upgradeWork, normalizeScene, ensureVersion, transformScenes, deltaLength, mergeHunks, fail } = require("./workspace");
+const { upgradeWork, normalizeScene, resolveGenerationScene, ensureVersion, transformScenes, deltaLength, mergeHunks, fail } = require("./workspace");
 const { invalidateDependencies, normalizeTemporalFact, adjudicateConflict } = require("./temporal");
 const { chapterDerivedFactIds } = require("./canon-model");
 const { buildSceneBrief, normalizeExcluded } = require("./scene-brief");
+const { readAiUsage } = require("./ai-usage");
 function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated, readBody, sendJson, analyze, canAccept, hash, normalizeMemory, selectContext }) {
   const result = (res, value, status = 200) => { sendJson(res, status, value); return true; };
   return async function handle(req, res, url) {
@@ -18,6 +19,7 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
         if (!chapter) fail("CHAPTER_NOT_FOUND"); ensureVersion(chapter.revision, body.baseRevision);
         // Writing a scene needs the writer's own account of it.
         if (body.mode === "scene" && !String(body.instruction || "").trim()) fail("PLAIN_ACCOUNT_REQUIRED");
+        if (body.kind !== "review" && body.kind !== "extract") resolveGenerationScene(chapter, body);
         return result(res, { task: await tasks.create(body) }, 202);
       }
       if (req.method === "POST" && p[3] === "cancel") return result(res, { task: await tasks.cancel(p[2]) });
@@ -36,8 +38,8 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
       if (req.method === "GET") return result(res, p[2] ? { task: await tasks.get(p[2]) } : { tasks: await tasks.list(url.searchParams.get("workId")) });
     }
     if (p[1] === "usage" && req.method === "GET") {
-      await ensureMigrated(); const usage = await store.readRecords("usage"); const entries = usage.filter(u => !url.searchParams.get("workId") || u.workId === url.searchParams.get("workId"));
-      return result(res, { entries, dailyTokenLimit: (await store.readDocument("settings", "dailyTokenLimit")) ?? 200000, totalTokens: entries.reduce((n, u) => n + (u.totalTokens || 0), 0), unknownCalls: entries.filter(u => u.totalTokens === undefined).length });
+      await ensureMigrated();
+      return result(res, await readAiUsage(store, url.searchParams.get("workId")));
     }
     if (p[1] === "imports" && req.method === "POST") {
       const body = await readBody(req, 30 * 1024 * 1024); await ensureMigrated();
@@ -196,11 +198,19 @@ function createBetaApi({ store, service, tasks, readDb, readWork, ensureMigrated
     }
     if (p.length === 5 && req.method === "PATCH") {
       const body = await readBody(req);
+      // Lock the whole editable chapter, including old requests that send both
+      // title and text. Chapter ordering uses the work's structure revision.
       return result(res, await service.mutate(work.id, chapter.id, body.baseRevision, async (w, c) => {
         const before = c.richContent;
         if (body.richContent || body.content !== undefined) {
           const delta = body.richContent ? normalizeRichContent(body.richContent) : plainTextToRichContent(body.content);
-          if (JSON.stringify(delta) !== JSON.stringify(before)) { await service.snapshot(w, c, "auto"); c.richContent = delta; c.content = richContentToMarkdown(delta); transformScenes(c, before, delta); invalidateDependencies(w, { chapterId: c.id, reason: "正文编辑" }); }
+          if (JSON.stringify(delta) !== JSON.stringify(before)) {
+            await service.snapshot(w, c, body.preservePreviousContent === true ? "manual" : "auto");
+            c.richContent = delta;
+            c.content = richContentToMarkdown(delta);
+            transformScenes(c, before, delta);
+            invalidateDependencies(w, { chapterId: c.id, reason: "正文编辑" });
+          }
         }
         for (const key of ["title", "notes", "status"]) if (body[key] !== undefined) c[key] = String(body[key]).slice(0, key === "notes" ? 10000 : 150);
         // Planning answers merge by key, so a chapter card can change one without the others.

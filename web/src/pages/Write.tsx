@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useBlocker, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, errorText, type WorkSummary } from "../api";
 import { Ornament } from "../components/common";
 import Manuscript, { type ManuscriptHandle } from "../components/Manuscript";
@@ -25,6 +25,7 @@ export interface WriteContext {
   flush: () => Promise<void>;
   /** Re-reads the story from the server and shows the given chapter text. */
   reload: () => Promise<void>;
+  withLockedManuscript: (action: () => Promise<void>) => Promise<void>;
   busy: boolean;
   generationActions: HTMLSpanElement | null;
   hasManuscript: boolean;
@@ -59,13 +60,14 @@ export default function Write({ summary, companion }: WriteProps) {
   const [focus, setFocus] = useState(false);
   const [generationActions, setGenerationActions] = useState<HTMLSpanElement | null>(null);
   const [trash, setTrash] = useState<Chapter[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
   const editorRef = useRef<ManuscriptHandle | null>(null);
   const workRef = useRef<Work | null>(null);
   const dirtyRef = useRef(false);
   const editVersionRef = useRef(0);
+  const pendingEdits = useRef({ title: 0, richContent: 0 });
   const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef<Promise<void> | null>(null);
 
@@ -75,16 +77,25 @@ export default function Write({ summary, companion }: WriteProps) {
   workRef.current = work;
   const chapter = work?.chapters.find((item) => item.id === chapterId) ?? work?.chapters[0] ?? null;
   const language = summary.language;
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const lockedRef = useRef(false);
+  const [locked, setLocked] = useState(false);
+  const blocker = useBlocker(useCallback(() => dirtyRef.current || lockedRef.current, []));
+
+  const readOnly = working || locked || blocker.state !== "unblocked";
+  const busy = readOnly;
 
   const showChapter = useCallback((next: Chapter | null) => {
     dirtyRef.current = false;
+    pendingEdits.current = { title: 0, richContent: 0 };
     setChapterId(next?.id ?? "");
-    if (next) setParams({ chapter: next.id }, { replace: true });
+    if (next && params.get("chapter") !== next.id) setParams({ chapter: next.id }, { replace: true });
     setTitle(next?.title ?? "");
     setLength(manuscriptLength(next?.content ?? "", language));
     setSaveState("saved");
     setContentKey(next ? `${next.id}:${next.revision}:${Date.now()}` : "");
-  }, [language, setParams]);
+  }, [language, params, setParams]);
 
   const load = useCallback(async (preferredChapterId?: string) => {
     const { work: fresh } = await writeApi.work(summary.id);
@@ -104,31 +115,39 @@ export default function Write({ summary, companion }: WriteProps) {
 
   // ---- Saving -------------------------------------------------------------
 
-  const saveNow = useCallback(async (): Promise<void> => {
+  const saveNow = useCallback(async ({ preservePreviousContent = false } = {}): Promise<void> => {
     window.clearTimeout(timerRef.current);
-    if (savingRef.current) await savingRef.current.catch(() => undefined);
+    while (savingRef.current) await savingRef.current.catch(() => undefined);
     const current = workRef.current;
     const target = current?.chapters.find((item) => item.id === (chapter?.id ?? ""));
-    if (!current || !target || !dirtyRef.current || !editorRef.current) return;
-    const startedAt = editVersionRef.current;
-    const change = { title: title.trim() || target.title, richContent: editorRef.current.contents() };
+    if (!dirtyRef.current) return;
+    if (!current || !target || !editorRef.current) {
+      const message = t("errors.WORK_OR_CHAPTER_NOT_FOUND");
+      setSaveState("error");
+      setSaveError(message);
+      throw new Error(message);
+    }
+    const submitted = { ...pendingEdits.current };
+    const change = {
+      ...(submitted.title ? { title: titleRef.current.trim() || target.title } : {}),
+      ...(submitted.richContent ? { richContent: editorRef.current.contents(), ...(preservePreviousContent ? { preservePreviousContent } : {}) } : {})
+    };
     setSaveState("saving");
     const run = (async () => {
       try {
         const { chapter: saved, work: savedWork } = await writeApi.saveChapter(current.id, target.id, target.revision, change);
-        // A new title changes the chapter list's revision; keep it so later
-        // structure edits are checked against what this page has seen.
-        const next = workRef.current && {
-          ...workRef.current,
-          structureRevision: savedWork?.structureRevision ?? workRef.current.structureRevision,
-          chapters: workRef.current.chapters.map((item) => (item.id === saved.id ? saved : item))
-        };
-        workRef.current = next;
-        setWork(next);
-        if (editVersionRef.current === startedAt) {
-          dirtyRef.current = false;
-          setSaveState("saved");
+        // Pair the new structure revision with the chapter order it describes.
+        workRef.current = savedWork;
+        setWork(savedWork);
+        for (const field of ["title", "richContent"] as const) {
+          if (pendingEdits.current[field] === submitted[field]) pendingEdits.current[field] = 0;
         }
+        if (!pendingEdits.current.title) {
+          titleRef.current = saved.title;
+          setTitle(saved.title);
+        }
+        dirtyRef.current = Boolean(pendingEdits.current.title || pendingEdits.current.richContent);
+        if (!dirtyRef.current) setSaveState("saved");
         setSaveError("");
       } catch (cause) {
         const conflict = cause instanceof ApiError && cause.status === 409;
@@ -143,39 +162,59 @@ export default function Write({ summary, companion }: WriteProps) {
     } finally {
       if (savingRef.current === run) savingRef.current = null;
     }
-  }, [chapter?.id, title, t]);
+  }, [chapter?.id, t]);
 
-  // The latest saveNow, for timers and unmount.
+  // Timers and navigation use the currently open chapter.
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
 
-  const scheduleSave = useCallback(() => {
+  const scheduleSave = useCallback((field: keyof typeof pendingEdits.current) => {
     dirtyRef.current = true;
-    editVersionRef.current += 1;
+    pendingEdits.current[field] = ++editVersionRef.current;
     setSaveState("saving");
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => void saveRef.current().catch(() => undefined), SAVE_DELAY_MS);
   }, []);
 
   const flush = useCallback(async () => {
-    if (dirtyRef.current) await saveRef.current();
+    while (dirtyRef.current) await saveRef.current();
   }, []);
 
-  // Save when leaving the page; warn if the browser is closed with unsaved text.
+  const withLockedManuscript = useCallback(async (action: () => Promise<void>, flushFirst = true) => {
+    if (lockedRef.current) return;
+    lockedRef.current = true;
+    setLocked(true);
+    try {
+      if (flushFirst) await flush();
+      await action();
+    } finally {
+      lockedRef.current = false;
+      setLocked(false);
+    }
+  }, [flush]);
+
+  useEffect(() => {
+    if (blocker.state !== "blocked" || locked) return;
+    let active = true;
+    flush().then(() => {
+      if (active) blocker.proceed();
+    }, () => {
+      if (active) blocker.reset();
+    });
+    return () => { active = false; };
+  }, [blocker, flush, locked]);
+
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (dirtyRef.current) event.preventDefault();
+      if (dirtyRef.current || lockedRef.current) event.preventDefault();
     };
     window.addEventListener("beforeunload", beforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", beforeUnload);
-      if (dirtyRef.current) void saveRef.current().catch(() => undefined);
-    };
+    return () => window.removeEventListener("beforeunload", beforeUnload);
   }, []);
 
   function onEdit() {
     setLength(manuscriptLength(editorRef.current?.text() ?? "", language));
-    scheduleSave();
+    scheduleSave("richContent");
   }
 
   // ---- Conflicts ----------------------------------------------------------
@@ -186,10 +225,18 @@ export default function Write({ summary, companion }: WriteProps) {
     setBusy(true);
     try {
       const { work: fresh } = await writeApi.work(summary.id);
+      const saved = fresh.chapters.find((item) => item.id === chapter.id);
+      if (!saved) {
+        setNotice(t("errors.CHAPTER_NOT_FOUND"));
+        return;
+      }
+      if (!pendingEdits.current.richContent) {
+        setContentKey(`${saved.id}:${saved.revision}:${Date.now()}`);
+        setLength(manuscriptLength(saved.content, language));
+      }
       setWork(fresh);
       workRef.current = fresh;
-      dirtyRef.current = true;
-      await saveRef.current();
+      await saveRef.current({ preservePreviousContent: true });
     } catch (cause) {
       setSaveError(errorText(t, cause));
     } finally {
@@ -200,8 +247,11 @@ export default function Write({ summary, companion }: WriteProps) {
   async function useSaved() {
     setBusy(true);
     try {
-      await load(chapter?.id);
-      setSaveError("");
+      // Resolve the conflict without retrying the rejected edit first.
+      await withLockedManuscript(async () => {
+        await load(chapter?.id);
+        setSaveError("");
+      }, false);
     } catch (cause) {
       setSaveError(errorText(t, cause));
     } finally {
@@ -215,8 +265,7 @@ export default function Write({ summary, companion }: WriteProps) {
     setBusy(true);
     setNotice("");
     try {
-      await flush();
-      await action();
+      await withLockedManuscript(action);
     } catch (cause) {
       setNotice(errorText(t, cause));
     } finally {
@@ -260,6 +309,11 @@ export default function Write({ summary, companion }: WriteProps) {
     } finally {
       const { work: reordered } = await writeApi.work(summary.id);
       setWork(reordered);
+      // A newer revision must never be paired with stale editor contents.
+      const next = reordered.chapters.find((item) => item.id === chapter?.id);
+      if (!next || next.revision !== chapter?.revision) {
+        showChapter(next ?? reordered.chapters[0] ?? null);
+      }
     }
   });
 
@@ -276,7 +330,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
   // Story settings (title, premise, language…) move the story's structure
   // revision; read the story again so later edits are checked against it.
-  const settingsKey = [summary.title, summary.premise, summary.genre, summary.focus, summary.language].join(" ");
+  const settingsKey = [summary.title, summary.premise, summary.genre, summary.focus, summary.language].join("\u0000");
   const firstSettings = useRef(settingsKey);
   useEffect(() => {
     if (settingsKey === firstSettings.current) return;
@@ -404,10 +458,12 @@ export default function Write({ summary, companion }: WriteProps) {
                 className="chapter-title display"
                 value={title}
                 lang={language}
+                readOnly={readOnly}
                 maxLength={150}
                 onChange={(event) => {
+                  titleRef.current = event.target.value;
                   setTitle(event.target.value);
-                  scheduleSave();
+                  scheduleSave("title");
                 }}
                 data-testid="chapter-title"
               />
@@ -415,6 +471,7 @@ export default function Write({ summary, companion }: WriteProps) {
             </header>
             <Manuscript
               ref={editorRef}
+              readOnly={readOnly}
               initial={chapter.richContent}
               contentKey={contentKey}
               language={language}
@@ -428,8 +485,8 @@ export default function Write({ summary, companion }: WriteProps) {
               entities={cards}
               language={language}
               onOpen={(entity) => {
-                // Save first; the card opens on its own page.
-                void flush().catch(() => undefined).then(() => navigate(`${workPath(summary.id, entity.type === "character" ? "cast" : "world")}?card=${encodeURIComponent(entity.id)}`));
+                // The router waits for pending edits before opening the card.
+                navigate(`${workPath(summary.id, entity.type === "character" ? "cast" : "world")}?card=${encodeURIComponent(entity.id)}`);
               }}
             />
           </article>
@@ -438,7 +495,7 @@ export default function Write({ summary, companion }: WriteProps) {
 
       {chapter && companion ? (
         <aside className="write-companion" aria-label={t("write.companion")}>
-          {companion({ work, chapter, getEditor: () => editorRef.current, currentChapter: () => workRef.current?.chapters.find((item) => item.id === chapter.id) ?? chapter, currentWork: () => workRef.current ?? work, flush, reload: () => load(chapter.id).then(() => undefined), busy, generationActions, hasManuscript: length > 0 })}
+          {companion({ work, chapter, getEditor: () => editorRef.current, currentChapter: () => workRef.current?.chapters.find((item) => item.id === chapter.id) ?? chapter, currentWork: () => workRef.current ?? work, flush, reload: () => load(chapter.id).then(() => undefined), withLockedManuscript, busy, generationActions, hasManuscript: length > 0 })}
         </aside>
       ) : null}
     </div>

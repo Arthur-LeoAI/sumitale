@@ -3290,7 +3290,8 @@ async function handleStudioWorkspaceApi(req, res, parts, db, work) {
       return true;
     }
     if (req.method === "POST" && parts.length === 6 && parts[5] === "revert") {
-      revertArtifactProposal(work, proposal);
+      const body = await readBody(req);
+      revertArtifactProposal(work, proposal, body.sectionKeys);
       work.updatedAt = nowIso();
       await writeDb(db);
       sendJson(res, 200, { proposal, storyBible: work.storyBible });

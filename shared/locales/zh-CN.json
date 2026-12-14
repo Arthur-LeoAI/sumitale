@@ -231,6 +231,9 @@
     "discard": "放弃",
     "kept": "已加入创作资料。",
     "undo": "撤销",
+    "fieldConflict": "以下字段已有更新，当前保存的内容仍然保留：{{fields}}。",
+    "fieldSeparator": "、",
+    "undoUnaffected": "只撤销未冲突字段",
     "discarded": "已放弃。",
     "undone": "已撤回。你仍然可以保留它。",
     "replaces": "会替换现有内容"
@@ -591,6 +594,7 @@
     "PROPOSAL_ALREADY_HANDLED": "这份草案已经处理，不能重复写入。",
     "PROPOSAL_NOTHING_SELECTED": "请至少选择一个要写入的部分。",
     "PROPOSAL_NOT_APPLIED": "只有已经写入的草案可以撤销。",
+    "PROPOSAL_FIELD_CONFLICT": "草案生成或采纳后，有字段已更新。已保存的创作资料仍然保留。",
     "ARTIFACT_TYPE_UNSUPPORTED": "不支持的创作资料类型。",
     "CANON_PROPOSAL_NOT_FOUND": "事实提案不存在。",
     "CANON_PROPOSAL_ALREADY_HANDLED": "这份事实提案已经处理，不能重复操作。",

@@ -61,8 +61,8 @@ export const ideateApi = {
     request<{ proposal: Proposal }>(`${base(workId)}/chats/${encodeURIComponent(chatId)}/proposals`, json({ type, sourceMessageId })),
   keep: (workId: string, proposalId: string, sectionKeys: string[]) =>
     request<{ proposal: Proposal; storyBible: StoryMaterial }>(`${base(workId)}/proposals/${encodeURIComponent(proposalId)}/apply`, json({ sectionKeys })),
-  undo: (workId: string, proposalId: string) =>
-    request<{ proposal: Proposal; storyBible: StoryMaterial }>(`${base(workId)}/proposals/${encodeURIComponent(proposalId)}/revert`, json({})),
+  undo: (workId: string, proposalId: string, sectionKeys?: string[]) =>
+    request<{ proposal: Proposal; storyBible: StoryMaterial }>(`${base(workId)}/proposals/${encodeURIComponent(proposalId)}/revert`, json({ sectionKeys })),
   discard: (workId: string, proposalId: string) =>
     request<{ proposal: Proposal }>(`${base(workId)}/proposals/${encodeURIComponent(proposalId)}`, { method: "PATCH", body: "{}" })
 };

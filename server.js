@@ -2619,9 +2619,10 @@ async function createConstrainedGeneration(body) {
   const style = writingStyles.findStyle(styleId, await readUserStyles(work.ownerId));
   const styleText = writingStyles.styleInstruction(style, normalizeStoryLanguage(work.language) === "en");
   const extraInstruction = [scene ? `场景要求：${JSON.stringify(scene)}` : "", `作品写作偏好：${JSON.stringify(work.writingPreferences || {})}`, styleText, body.contextNotes ? `作者补充资料：${String(body.contextNotes).slice(0, 8000)}` : ""].filter(Boolean).join("\n");
+  const authorInstruction = normalizeText(body.instruction);
   // For a scene, the writer's account is its own section of the prompt.
-  const account = mode === "scene" ? normalizeText(body.instruction) : "";
-  const baseInstruction = [normalizeText(body.instruction), extraInstruction].filter(Boolean).join("\n");
+  const account = mode === "scene" ? authorInstruction : "";
+  const baseInstruction = [authorInstruction, extraInstruction].filter(Boolean).join("\n");
   let instruction = baseInstruction;
   const task = taskContext.getStore();
 
@@ -2633,6 +2634,7 @@ async function createConstrainedGeneration(body) {
       result = await callOpenAiWriter({
         mode,
         instruction,
+        authorInstruction,
         account,
         extraInstruction,
         selectedText: String(body.selectedText || ""),
@@ -4932,15 +4934,16 @@ function pickFreshLocalDraft(sourceText, drafts) {
 function buildLocalAiDraft(body) {
   const work = body.work || {};
   const chapter = body.chapter || {};
+  const english = normalizeStoryLanguage(work.language) === "en";
   const mode = normalizeText(body.mode) || "continue";
-  const instruction = normalizeText(body.instruction);
+  const instruction = normalizeText(body.authorInstruction ?? body.instruction);
   const selectedText = String(body.selectedText || "").trim();
   const sourceText = selectedText || String(chapter.content || "").trim();
   const storyBible = normalizeStoryBible(work.storyBible);
   const chapterTitle = chapter.title || "当前章节";
   const chapterPlanMatch = findRelevantChapterPlan(storyBible.chapterPlan, chapterTitle);
 
-  if (isSuperSeminarySystemFanfic(work)) {
+  if (!english && isSuperSeminarySystemFanfic(work)) {
     if (mode === "title") {
       return /第一章|开头/.test(chapterTitle) ? "我叫葛小伦！！！" : "银河之力的新变量";
     }
@@ -5002,7 +5005,6 @@ function buildLocalAiDraft(body) {
   }
 
   if (mode === "scene") {
-    const english = normalizeStoryLanguage(work.language) === "en";
     const beats = (normalizeText(body.account) || instruction).split(english ? /(?<=[.!?])\s+/u : /(?<=[。！？!?])/u).map((item) => item.trim()).filter(Boolean);
     const detail = english
       ? ["The light had not yet reached the water.", "Neither of them looked away first.", "Somewhere behind them a rope creaked against the post."]
@@ -5019,9 +5021,14 @@ function buildLocalAiDraft(body) {
     return sentences.filter((_sentence, index) => index % 2 === 0 || sentences.length < 4).join("").trim();
   }
 
-  const protagonist = normalizeText(storyBible.characters).split(/[：:\n]/)[0] || "主角";
+  const protagonist = normalizeText(storyBible.characters).split(/[：:\n]/)[0] || (english ? "The main character" : "主角");
   const focus = limitText(instruction || chapterPlanMatch || work.premise || storyBible.conflict || "眼前正在发生的变化", 72);
-  const continuationDrafts = [
+  const continuationDrafts = english ? [
+    `${protagonist} went over the evidence once more. One detail had been easy to miss the first time, and it changed what could be done next.`,
+    `A noise outside interrupted ${protagonist}. Whoever was there had stopped just short of knocking. There was still time to decide whether to answer.`,
+    `${protagonist} had nearly put the clues in order when one of them stopped making sense. The safest choice now had a cost that had been easy to overlook.`,
+    `Things had not gone as planned. ${protagonist} could wait and see what happened next, but somebody else would make the first move.`
+  ] : [
     `${protagonist}没有马上作出决定，而是重新核对手中的线索。关于“${focus}”的细节里，有一处此前被忽略的矛盾正变得越来越清晰。`,
     `门外突然传来的动静打断了${protagonist}的思考。新的变化没有给人留下准备时间，也迫使他把“${focus}”从猜测变成下一步必须验证的行动。`,
     `${protagonist}刚把现有线索串联起来，局面便出现了新的偏差。原本安全的选择开始显露代价，而“${focus}”背后的压力也第一次真正落到现实中。`,

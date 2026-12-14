@@ -11,6 +11,37 @@ const { createDocx } = require("../src/manuscript-import");
 test.before(async () => { await new Promise(r => server.listen(0,"127.0.0.1",r)); base = `http://127.0.0.1:${server.address().port}`; });
 test.after(async () => { await new Promise(r => server.close(r)); await fsp.rm(dir,{recursive:true,force:true}); });
 async function req(url, method="GET", data) { const response = await fetch(base+url,{method,headers:{"Content-Type":"application/json"},...(data ? {body:JSON.stringify(data)}:{})}); return {status:response.status,...await response.json()}; }
+
+test("the mock continuation follows the sample language and leaves scene metadata out of the prose", async () => {
+  for (const language of ["en", "zh-CN"]) {
+    const { work, status } = await req("/api/works/samples", "POST", { language });
+    assert.equal(status, 201);
+    const chapter = work.chapters[0];
+    const started = await req("/api/tasks", "POST", {
+      requestId: `demo-continuation-${language}`,
+      workId: work.id,
+      chapterId: chapter.id,
+      baseRevision: chapter.revision,
+      mode: "continue",
+      range: { index: chapter.richContent.ops[0].insert.length - 1, length: 0 }
+    });
+    assert.equal(started.status, 202);
+    let task;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      ({ task } = await req(`/api/tasks/${started.task.id}`));
+      if (["completed", "failed"].includes(task.status)) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(task.status, "completed", task.message);
+    assert.equal(task.result.generation.provider, "test");
+    assert.equal(task.result.generation.sceneId, chapter.scenes[0].id);
+    assert.doesNotMatch(task.result.text, /场景要求|作品写作偏好|needsRelocation|\{"id"/);
+    if (language === "en") {
+      assert.match(task.result.text, /Mira Tallow/);
+      assert.doesNotMatch(task.result.text, /\p{Script=Han}/u);
+    } else assert.match(task.result.text, /\p{Script=Han}/u);
+  }
+});
 test("stale chapter metadata and legacy full saves cannot overwrite a newer title or plan", async () => {
   const { work } = await req("/api/works", "POST", { title: "Chapter versions" });
   const [chapter] = work.chapters;

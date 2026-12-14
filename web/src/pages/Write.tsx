@@ -83,8 +83,8 @@ export default function Write({ summary, companion }: WriteProps) {
   const [locked, setLocked] = useState(false);
   const blocker = useBlocker(useCallback(() => dirtyRef.current || lockedRef.current, []));
 
-  const readOnly = locked || blocker.state !== "unblocked";
-  const busy = working || readOnly;
+  const readOnly = working || locked || blocker.state !== "unblocked";
+  const busy = readOnly;
 
   const showChapter = useCallback((next: Chapter | null) => {
     dirtyRef.current = false;
@@ -180,12 +180,12 @@ export default function Write({ summary, companion }: WriteProps) {
     while (dirtyRef.current) await saveRef.current();
   }, []);
 
-  const withLockedManuscript = useCallback(async (action: () => Promise<void>) => {
+  const withLockedManuscript = useCallback(async (action: () => Promise<void>, flushFirst = true) => {
     if (lockedRef.current) return;
     lockedRef.current = true;
     setLocked(true);
     try {
-      await flush();
+      if (flushFirst) await flush();
       await action();
     } finally {
       lockedRef.current = false;
@@ -247,8 +247,11 @@ export default function Write({ summary, companion }: WriteProps) {
   async function useSaved() {
     setBusy(true);
     try {
-      await load(chapter?.id);
-      setSaveError("");
+      // Resolve the conflict without retrying the rejected edit first.
+      await withLockedManuscript(async () => {
+        await load(chapter?.id);
+        setSaveError("");
+      }, false);
     } catch (cause) {
       setSaveError(errorText(t, cause));
     } finally {
@@ -306,6 +309,11 @@ export default function Write({ summary, companion }: WriteProps) {
     } finally {
       const { work: reordered } = await writeApi.work(summary.id);
       setWork(reordered);
+      // A newer revision must never be paired with stale editor contents.
+      const next = reordered.chapters.find((item) => item.id === chapter?.id);
+      if (!next || next.revision !== chapter?.revision) {
+        showChapter(next ?? reordered.chapters[0] ?? null);
+      }
     }
   });
 

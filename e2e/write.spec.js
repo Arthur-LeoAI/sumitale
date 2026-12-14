@@ -32,6 +32,41 @@ async function newStory(request, data = {}) {
 const storedWork = async (request, workId) => (await (await request.get(`/api/works/${workId}`)).json()).work;
 const editor = (page) => page.getByTestId("manuscript-editor");
 
+async function checkLockedReload(page, workId, button) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const url = `**/api/works/${workId}`;
+  await page.route(url, async (route) => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(url), page.getByTestId(button).click()]);
+    await expect(editor(page)).toHaveAttribute("contenteditable", "false");
+    await expect(page.getByTestId("chapter-title")).not.toBeEditable();
+  } finally {
+    release();
+  }
+  await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+}
+
+test("reordering refreshes the manuscript along with its revision", async ({ page, request }) => {
+  const workId = await newStory(request);
+  await request.post(`/api/works/${workId}/chapters`, { data: {} });
+  const [first] = (await storedWork(request, workId)).chapters;
+  await page.goto(`/app/works/${workId}/write?chapter=${first.id}`);
+  await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+  const response = await request.patch(`/api/works/${workId}/chapters/${first.id}`, {
+    data: { baseRevision: first.revision, content: "Another window wrote this." }
+  });
+  expect(response.ok()).toBeTruthy();
+  // The other window also moved the structure revision. Reload after 409.
+  expectedFailures.get(page).push(409);
+  await page.getByTestId("chapter-down").first().click();
+  await expect(page.getByTestId("write-notice")).toBeVisible();
+  await expect(editor(page)).toContainText("Another window wrote this.");
+});
+
 test("typing is saved automatically and counted in the story's unit", async ({ page, request }) => {
   const workId = await newStory(request);
   await page.goto(`/app/works/${workId}/write`);
@@ -149,7 +184,7 @@ test("an edit made in another window is not overwritten silently", async ({ page
   await editor(page).click();
   await page.keyboard.type("!");
   await expect(problem).toHaveAttribute("data-kind", "conflict", { timeout: 5000 });
-  await page.getByTestId("conflict-use-saved").click();
+  await checkLockedReload(page, workId, "conflict-use-saved");
   await expect(editor(page)).toContainText("Saved elsewhere again.");
   await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved");
 });
@@ -336,7 +371,7 @@ test("a named version can be compared and restored", async ({ page, request }) =
 
   await page.getByTestId("version-row").filter({ hasText: "Before the rewrite" }).getByTestId("version-compare-open").click();
   await expect(page.getByTestId("version-old")).toContainText("Original opening line.");
-  await page.getByTestId("version-restore").click();
+  await checkLockedReload(page, workId, "version-restore");
   await expect(editor(page)).toContainText("Original opening line.");
   await expect.poll(async () => (await storedWork(request, workId)).chapters[0].content).toContain("Original opening line.");
   // The replaced text is kept too.
@@ -361,7 +396,7 @@ test("scenes are planned, edited, reordered and kept after a reload", async ({ p
   await page.getByTestId("scene-add").click();
   await page.getByTestId("scene-title").fill("At the ferry");
   await page.getByTestId("scene-goal").fill("Show whose side Kael is on.");
-  await page.getByTestId("scene-save").click();
+  await checkLockedReload(page, workId, "scene-save");
   await expect(rows).toHaveCount(1);
   await expect(rows.first().getByTestId("scene-row-goal")).toHaveText("Show whose side Kael is on.");
 

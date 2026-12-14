@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local server.js",
+    "demo": "npm run build:web && node scripts/demo.cjs",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck:web": "tsc -p web/tsconfig.json",

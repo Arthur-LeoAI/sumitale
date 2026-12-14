@@ -738,7 +738,7 @@
     "BACKUP_IMAGES_TOO_LARGE": "封面与章节插图总大小超过 40MB，无法创建单文件备份。请先移除部分过大的图片。",
     "BACKUP_LOCAL_IMAGE_MISSING": "本地图片无法备份：{{fileName}}",
     "URL_SCHEME_INVALID": "{{field}} 必须以 http:// 或 https:// 开头",
-    "AI_UNAVAILABLE": "AI 不可用：尚未配置 API Key。请打开 AI 设置完成配置并测试连接。",
+    "AI_UNAVAILABLE": "尚未配置 API 密钥。请联系服务维护者配置模型密钥，再到设置中测试连接。",
     "AI_PROVIDER_NOT_CONFIGURED": "{{provider}} 尚未由运行环境配置，不能选择该服务商的模型。",
     "AI_MODEL_NOT_ALLOWED": "请选择列表中的小说写作模型。",
     "AI_NO_WRITING_MODEL": "{{provider}} 账号没有返回可用于小说写作的文本模型。",

@@ -635,6 +635,7 @@
     "TASK_NOT_FOUND": "任务不存在。",
     "TASK_NOT_COMPLETED": "任务未完成。",
     "TASK_INTERRUPTED_BY_RESTART": "应用已重启，请重新执行。",
+    "TASK_LEASE_EXPIRED": "执行任务的服务已停止响应。已保存的草稿仍可查看，你可以准备好后重新执行。",
     "TASK_CANCELLED": "已取消；已生成的草稿仍保留。",
     "REQUEST_ID_REQUIRED": "缺少请求标识。",
     "REQUEST_ID_REUSED": "请求标识已用于其他操作。",

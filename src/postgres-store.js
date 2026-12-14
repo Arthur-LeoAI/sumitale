@@ -272,9 +272,13 @@ function createPostgresStore({ createPool }) {
     return Number(rows[0]?.value) || 0;
   }
 
-  function transactWork(workId, mutator) {
+  function transactWork(workId, mutator, taskGuard) {
     if (typeof mutator !== "function") throw new TypeError("transactWork requires a mutator function");
     return writeTransaction(async (client) => {
+      if (taskGuard) {
+        const { rows } = await client.query(`select data from ${SCHEMA}.store_records where collection = 'tasks' and id = $1`, [taskGuard.id]);
+        taskGuard.check(rows[0]?.data);
+      }
       const { rows } = await client.query(`select position, data from ${SCHEMA}.works where id = $1`, [workId]);
       if (!rows.length) throw appError("WORK_NOT_FOUND");
       const work = rows[0].data;

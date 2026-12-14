@@ -303,11 +303,11 @@ async function readOwnerDb(ownerId) {
 }
 
 // One story changed inside a storage transaction.
-function transactStoredWork(workId, mutator) {
+function transactStoredWork(workId, mutator, taskGuard) {
   return runtime().store.transactWork(workId, (stored) => {
     Object.assign(stored, upgradeDatabase({ schemaVersion: DATABASE_SCHEMA_VERSION, works: [stored] }).db.works[0]);
     return mutator(stored);
-  });
+  }, taskGuard);
 }
 
 // The whole database. Only for backup and restore, which act on everything.
@@ -2539,7 +2539,7 @@ async function reviewChapterTask(input) {
     c.chapterMemory.context = { chapterVersions: context.chapterMemoryChapterIds.map(id => ({ id, revision: w.chapters.find(c => c.id === id)?.revision })), factVersions: context.canonFacts.map(f => ({ id: f.id, revision: f.sourceRevision })) };
     w.canonProposals.push(proposal);
     return { chapter: c, work: w, proposal, conflicts: analysis.conflicts };
-  });
+  }, task?.guard);
 }
 
 function selectedGenerationOutput(record) {
@@ -2666,7 +2666,7 @@ async function createConstrainedGeneration(body) {
     currentWork.generationRecords.push(record);
     if (proposal) currentWork.canonProposals.push(proposal);
     currentWork.updatedAt = completedAt;
-  });
+  }, task?.guard);
 
   return { generation: record, text: selectedGenerationOutput(record), canAccept: canAcceptGeneration(record), fallback: false };
 }

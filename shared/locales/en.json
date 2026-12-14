@@ -646,6 +646,7 @@
     "TASK_NOT_FOUND": "Task not found.",
     "TASK_NOT_COMPLETED": "The task did not complete.",
     "TASK_INTERRUPTED_BY_RESTART": "The app restarted. Run the task again.",
+    "TASK_LEASE_EXPIRED": "The worker stopped responding. Any saved draft is still available. Run the task again when you are ready.",
     "TASK_CANCELLED": "Cancelled. Any draft generated so far is kept.",
     "REQUEST_ID_REQUIRED": "The request ID is missing.",
     "REQUEST_ID_REUSED": "This request ID was already used for another operation.",

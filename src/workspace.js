@@ -200,7 +200,7 @@ function createWorkspaceService(store, directory, onSaved = () => {}) {
     if (result.workId !== work.id || result.chapter.id !== chapter.id) fail("REVISION_MISMATCH");
     return result.chapter;
   }
-  async function mutate(workId, chapterId, baseRevision, fn) {
+  async function mutate(workId, chapterId, baseRevision, fn, taskGuard) {
     const saved = await store.transactWork(workId, async work => {
       upgradeWork(work);
       const chapter = chapterId ? work.chapters.find(c => c.id === chapterId) : null;
@@ -210,7 +210,7 @@ function createWorkspaceService(store, directory, onSaved = () => {}) {
       work.updatedAt = nowIso();
       if (chapter) chapter.updatedAt = nowIso();
       return result || { work, chapter };
-    });
+    }, taskGuard);
     onSaved();
     return saved;
   }

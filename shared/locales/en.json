@@ -750,7 +750,7 @@
     "BACKUP_IMAGES_TOO_LARGE": "Covers and chapter images together exceed 40 MB, so a single-file backup cannot be created. Remove some large images first.",
     "BACKUP_LOCAL_IMAGE_MISSING": "A local image could not be backed up: {{fileName}}",
     "URL_SCHEME_INVALID": "{{field}} must start with http:// or https://",
-    "AI_UNAVAILABLE": "AI is not available: no API key is configured. Open the AI settings, configure it and test the connection.",
+    "AI_UNAVAILABLE": "No API key is configured. Ask the server operator to set the provider key, then test the connection in Settings.",
     "AI_PROVIDER_NOT_CONFIGURED": "{{provider}} is not configured on this server, so its models cannot be selected.",
     "AI_MODEL_NOT_ALLOWED": "Choose a writing model from the list.",
     "AI_NO_WRITING_MODEL": "The {{provider}} account returned no text model suitable for novel writing.",

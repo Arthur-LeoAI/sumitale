@@ -104,3 +104,38 @@ test("telling a scene plainly: the writer's account binds the events, only the t
   // An English story is told to answer in English.
   assert.match(buildAiPrompt({ mode: "scene", work: { ...work, language: "en" }, chapter, instruction: "He lets her go." }), /Output language: English/);
 });
+
+test("空章可用任意组合的已有资料直接写正文，不要求补齐其他设定", () => {
+  const materials = [["outline", "渡船要去找失落的岛"], ["characters", "陶微只会用手语"], ["keyEvents", "一面镜子浮出河面"]];
+  for (let mask = 0; mask < 8; mask++) {
+    const storyBible = Object.fromEntries(materials.filter((_, i) => mask & (1 << i)));
+    const prompt = buildAiPrompt({
+      mode: "continue", work: { title: "水纹", storyBible }, chapter: { title: "第一章" },
+      continuityContext: { canonFacts: [], chapterMemories: [] }
+    });
+    for (const [key, value] of materials) assert.equal(prompt.includes(value), key in storyBible);
+    assert.equal(prompt.includes("设定库摘要："), Boolean(mask));
+    assert.doesNotMatch(prompt, /暂无|未匹配|世界观|势力\/组织|结构化连续性约束|章节备注|一句话梗概|本章章卡/);
+    assert.match(prompt, /直接写本章开场正文/);
+  }
+});
+
+test("独立人物卡和本章事件可用于空章，后续事件不提前进入正文", () => {
+  const { continuityFacts } = require("../src/canon-model");
+  const chapter = { id: "c1", title: "第一章" };
+  const entity = { id: "p", type: "character", name: "岑禾", summary: "修复旧琴" };
+  const event = { id: "e", title: "琴弦断裂", chapterId: "c1" };
+  const future = { id: "f", title: "失主归来", chapterId: "c2" };
+  for (const [entities, events] of [[[entity], []], [[], [event]], [[entity], [event]]]) {
+    const work = { chapters: [chapter, { id: "c2" }], canon: { entities, events: [...events, future] } };
+    const canonFacts = selectTemporalFacts(continuityFacts(work, chapter.id), { readerOrder: 0 });
+    const prompt = buildAiPrompt({
+      work, chapter, authorInstruction: "", instruction: "场景要求：修琴计划",
+      continuityContext: { canonFacts, chapterMemories: [] }
+    });
+    assert.equal(prompt.includes("修复旧琴"), Boolean(entities.length));
+    assert.equal(prompt.includes("琴弦断裂"), Boolean(events.length));
+    assert.doesNotMatch(prompt, /失主归来|最近章节记忆|设定库摘要|可以先给简短方案/);
+    assert.match(prompt, /只输出小说正文/);
+  }
+});

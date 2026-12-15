@@ -2398,10 +2398,8 @@ function continuityContextText(context, english = false) {
   const facts = context.canonFacts.map((fact) => `- [${label(fact)}] ${fact.predicate}：${fact.value || fact.objectId}`).join("\n");
   const memories = context.chapterMemories.map((memory) => `- 第${memory.chapterOrder + 1}章：${memory.summary}${memory.timeLabel ? `（时间：${memory.timeLabel}）` : ""}`).join("\n");
   return [
-    "已确认事实（hard 不得违反，soft 尽量保持）：",
-    facts || "- 暂无已确认结构化事实",
-    "最近章节记忆：",
-    memories || "- 暂无已确认章节记忆"
+    ...(facts ? ["已确认事实（hard 不得违反，soft 尽量保持）：", facts] : []),
+    ...(memories ? ["最近章节记忆：", memories] : [])
   ].join("\n");
 }
 
@@ -2618,7 +2616,13 @@ async function createConstrainedGeneration(body) {
   const styleId = typeof body.styleId === "string" ? body.styleId : writingStyles.storyStyleId(work);
   const style = writingStyles.findStyle(styleId, await readUserStyles(work.ownerId));
   const styleText = writingStyles.styleInstruction(style, normalizeStoryLanguage(work.language) === "en");
-  const extraInstruction = [scene ? `场景要求：${JSON.stringify(scene)}` : "", `作品写作偏好：${JSON.stringify(work.writingPreferences || {})}`, styleText, body.contextNotes ? `作者补充资料：${String(body.contextNotes).slice(0, 8000)}` : ""].filter(Boolean).join("\n");
+  const preferences = Object.fromEntries(Object.entries(work.writingPreferences || {}).filter(([, value]) => normalizeText(value)));
+  const extraInstruction = [
+    scene ? `场景要求：${JSON.stringify(scene, (_, value) => value === "" || value == null ? undefined : value)}` : "",
+    Object.keys(preferences).length ? `作品写作偏好：${JSON.stringify(preferences)}` : "",
+    styleText,
+    body.contextNotes ? `作者补充资料：${String(body.contextNotes).slice(0, 8000)}` : ""
+  ].filter(Boolean).join("\n");
   const authorInstruction = normalizeText(body.instruction);
   // For a scene, the writer's account is its own section of the prompt.
   const account = mode === "scene" ? authorInstruction : "";
@@ -4794,9 +4798,9 @@ function sceneConstraints(account, language) {
 
 function getModeInstruction(mode) {
   const modes = {
-    continue: "续写当前章节。默认只输出可直接插入章节的小说正文，不要输出写作方案、分析、说明或标题；当前章节为空时，按当前章节标题和匹配章纲直接写开头。",
+    continue: "续写当前章节。默认只输出可直接插入章节的小说正文，不要输出写作方案、分析、说明或标题；当前章节为空时，根据已有资料直接写开头。",
     polish: "润色文本。默认只输出润色后的正文，不要输出润色方案；不得改变剧情事实、人物关系、原作设定和叙事视角。",
-    expand: "扩写文本。默认只输出扩写后的正文，不要输出扩写方案；增加动作、环境、心理、对话和冲突细节，且必须服务当前章纲。",
+    expand: "扩写文本。默认只输出扩写后的正文，不要输出扩写方案；增加动作、环境、心理、对话和冲突细节，如有当前章纲则遵守。",
     shorten: "缩写文本。只输出压缩后的正文，保留关键事实、人物语气、冲突与叙事视角，删除重复解释和不推动情节的描写。",
     outline: "基于设定库扩展或细化章节大纲。只输出可用大纲，不要重新生成无关主线，要承接已有世界观、人物、势力和章节规划。",
     brainstorm: "基于设定库给出可直接采用的剧情灵感，必须服务当前章节冲突和后续章纲。",
@@ -4848,10 +4852,13 @@ function buildAiPrompt(body) {
   const storyBible = normalizeStoryBible(work.storyBible);
   const storyBibleSummary = compactStoryBible(storyBible);
   const chapterPlanMatch = findRelevantChapterPlan(storyBible.chapterPlan, chapter.title);
-  const canonPolicy = getCanonPolicy(work);
-  const structuredContinuity = body.continuityContext ? continuityContextText(body.continuityContext) : "暂无结构化事实；仍须遵守设定库。";
+  const canonPolicy = isFanficWork(work)
+    ? getCanonPolicy(work)
+    : "原创策略：遵守作者已提供的资料。未填写的内容不构成约束，不要求补齐资料，不把推测当作既定事实。";
+  const plan = writingPlanText(work, chapter);
+  const structuredContinuity = body.continuityContext ? continuityContextText(body.continuityContext) : "";
   const rewriteIssues = Array.isArray(body.rewriteIssues) ? body.rewriteIssues : [];
-  const authorWantsPlan = /方案|思路|分析|计划|解释/.test(instruction);
+  const authorWantsPlan = /方案|思路|分析|计划|解释/.test(body.authorInstruction ?? instruction);
   const outputRule = mode === "title"
     ? "输出要求：只输出一个简体中文章节标题，8到16个字，不要引号、序号、解释或列表。"
     : authorWantsPlan
@@ -4861,7 +4868,7 @@ function buildAiPrompt(body) {
           "续写、扩写、按指令写正文时，只输出小说正文，不要输出【本次写作方案】、【正文草稿】、分析、说明、列表或写作建议。",
           "润色时只输出润色后的正文。",
           "大纲和灵感按钮可以输出结构化条目，但不要夹杂与写作无关的解释。",
-          "不得输出免责声明；不得脱离设定库、当前章节标题和匹配章纲。"
+          "不得输出免责声明；遵守已提供的资料和当前章节内容。"
         ].join("\n");
 
   const languageRule = normalizeStoryLanguage(work.language) === "en"
@@ -4878,25 +4885,19 @@ function buildAiPrompt(body) {
     `- 标题：${work.title || "未命名作品"}`,
     `- 类型：${work.genre || "原创"}`,
     `- 状态：${work.status || "draft"}`,
-    `- 标签：${Array.isArray(work.tags) ? work.tags.join("、") : ""}`,
-    `- 一句话梗概：${work.premise || ""}`,
+    ...(Array.isArray(work.tags) && work.tags.length ? [`- 标签：${work.tags.join("、")}`] : []),
+    ...(normalizeText(work.premise) ? [`- 一句话梗概：${work.premise}`] : []),
     `- 大胆程度：${boldness}/100，${getBoldnessLabel(boldness)}`,
-    "",
-    "设定库摘要：",
-    storyBibleSummary || "暂无设定库。请严格依据作品梗概和当前章节，不要擅自创造过多新设定。",
-    "",
-    "结构化连续性约束：",
-    structuredContinuity,
+    ...(storyBibleSummary ? ["", "设定库摘要：", storyBibleSummary] : []),
+    ...(structuredContinuity ? ["", "结构化连续性约束：", structuredContinuity] : []),
     ...(rewriteIssues.length ? ["", "上一版必须修复的问题：", ...rewriteIssues.map((item) => `- ${item.message}`)] : []),
     "",
-    ...writingPlanText(work, chapter),
-    "当前应推进的章节规划：",
-    chapterPlanMatch || "未匹配到具体章纲。请按当前章节标题和作品主线合理推进，不要改写主线方向。",
-    "",
+    ...plan,
+    ...(chapterPlanMatch ? ["当前应推进的章节规划：", chapterPlanMatch, ""] : []),
     "当前章节：",
     `- 标题：${chapter.title || "未命名章节"}`,
     `- 状态：${chapter.status || "draft"}`,
-    `- 章节备注：${chapter.notes || ""}`,
+    ...(normalizeText(chapter.notes) ? [`- 章节备注：${chapter.notes}`] : []),
     "",
     selectedText ? "作者选中文本：" : "当前章节正文：",
     limitText(targetText, 9000),
@@ -4911,10 +4912,9 @@ function buildAiPrompt(body) {
     "",
     "写作约束：",
     ...(mode === "scene" ? sceneConstraints(body.account || instruction, work.language) : [
-      "- 本次生成开始前，必须重新阅读并遵守上方的设定库摘要、世界观、人物设定、故事大纲、章节规划和连续性提醒；不得只依赖上一轮对话记忆。",
-      "- 右侧工具栏生成内容必须参考设定库，尤其要使用世界观、人物设定、势力/组织、主线冲突、章节规划和连续性提醒。",
+      "- 只依据本次提供的资料和作者指令写作，不依赖上一轮对话记忆。资料不足时可自然补充场景细节，直接写作，不追问。",
       "- 当前章节为空时，不要说“可以怎么写”，要直接写本章开场正文。",
-      "- 用本章章卡与场景安排推进本章，遵守其中必须出现和不得出现的内容。全书骨架只用于保持主线，不提前写后续章节的事件。",
+      ...(plan.length ? ["- 遵守已有规划中必须出现和不得出现的内容，不提前写后续章节的事件。"] : []),
       "- 如果作者要求写第一章、写开头、写战斗或写某个场景，直接按要求写小说正文，不要只分析。",
       "- 续写、扩写、按指令写正文时，默认生成约1800到2200个中文字符；如果作者另有字数要求，以作者要求为准。",
       "- 正文要写足场景推进、动作、对话、心理和结尾钩子，不要用提纲式短段落凑数。"

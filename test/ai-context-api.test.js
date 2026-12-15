@@ -16,6 +16,7 @@ const { createAppServer } = require("../server");
 const requests = [];
 let responseCall = 0;
 let reviewOverride = null;
+let proseOverride = null;
 const detailedSetting = "天穹星港的每一条跃迁航线都由航标、导航 AI 和轨道议会共同维持；任何一次篡改都会在相邻殖民地留下可被追踪的时序回声。林舟必须从维修记录、货船黑匣子和师父留下的密钥中逐步还原真相，同时避免走私集团抢先夺走关键航标。".repeat(12);
 const chapterPlan = Array.from({ length: 8 }, (_, index) => `第${index + 1}章｜星港航标${index + 1}｜剧情目标：推进航线危机｜成长点：掌握一项导航技能｜爽点：提前锁定关键坐标｜冲突：走私集团制造阻碍｜结尾钩子：未来信号出现新的异常`).join("\n");
 
@@ -82,6 +83,10 @@ const mockAi = http.createServer(async (request, response) => {
     return;
   }
 
+  if (proseOverride) {
+    sendJson(response, { output: [{ content: [{ type: "output_text", text: proseOverride }] }] });
+    return;
+  }
   responseCall += 1;
   const text = responseCall === 1
     ? JSON.stringify({
@@ -326,4 +331,60 @@ test("持续硬冲突最多重写两次并阻止接受正文", async () => {
   assert.equal(saved.chapters[0].content, chapter.content);
   assert.equal(saved.generationRecords[0].status, "blocked");
   assert.equal(saved.canonProposals.length, 0);
+});
+
+test("分段采纳前只查冲突，检查大纲和作者要求，超长提示不截稿", async () => {
+  const { work } = (await request("/api/works", {
+    method: "POST", body: JSON.stringify({ title: "信标", storyBible: { outline: "用怀表换回船锚" } })
+  })).payload;
+  const start = requests.length;
+  proseOverride = "水手递出怀表，拿回了船锚。\n\n码头尽头突然升起一道红光。";
+  reviewOverride = JSON.stringify({ conflicts: [] });
+  try {
+    const result = await request("/api/ai/write", {
+      method: "POST", body: JSON.stringify({
+        workId: work.id, chapterId: work.chapters[0].id, range: { index: 0, length: 0 },
+        mode: "continue", instruction: "约10字，写出交换结果", autoRewrite: true
+      })
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.canAccept, true);
+    assert.ok(result.payload.text.length > 12);
+    assert.ok(result.payload.generation.conflicts.some(c => c.severity === "soft" && c.message.includes("10字")));
+    const calls = requests.slice(start).filter(r => r.url === "/v1/responses");
+    assert.equal(calls.length, 2);
+    const [writer, review] = calls.map(r => JSON.stringify(r.body));
+    assert.doesNotMatch(writer, /1800到2200/);
+    assert.match(review, /用怀表换回船锚/);
+    assert.match(review, /写出交换结果/);
+    assert.match(review, /兑现/);
+    assert.doesNotMatch(review, /chapterMemory|只输出小说正文/);
+    const saved = (await request("/api/works/" + work.id)).payload.work;
+    assert.equal(saved.canonProposals.length, 0);
+    assert.equal(saved.chapters[0].content, "");
+
+    const g = result.payload.generation;
+    assert.equal(g.hunks.length, 2);
+    reviewOverride = JSON.stringify({ conflicts: [], facts: [], chapterMemory: { summary: "水手取回船锚。" } });
+    const merged = await request(`/api/works/${work.id}/chapters/${work.chapters[0].id}/generations/${g.id}/merge`, {
+      method: "POST", body: JSON.stringify({ baseRevision: g.baseRevision, hunkIds: [g.hunks[0].id] })
+    });
+    assert.equal(merged.response.status, 200);
+    let task = merged.payload.reviewTask;
+    for (let i = 0; i < 100 && !["completed", "failed"].includes(task.status); i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      task = (await request("/api/tasks/" + task.id)).payload.task;
+    }
+    assert.equal(task.status, "completed");
+    const extraction = JSON.stringify(requests.at(-1).body);
+    assert.match(extraction, /chapterMemory/);
+    assert.match(extraction, /拿回了船锚/);
+    assert.doesNotMatch(extraction, /红光/);
+    const after = (await request("/api/works/" + work.id)).payload.work;
+    assert.equal(after.chapters[0].chapterMemory.summary, "水手取回船锚。");
+    assert.equal(after.canonProposals.length, 1);
+  } finally {
+    proseOverride = null;
+    reviewOverride = null;
+  }
 });

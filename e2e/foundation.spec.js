@@ -28,8 +28,15 @@ test.afterEach(async ({ page }) => {
 const backgroundOf = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 const noSidewaysScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
+// The shared test database may already contain stories from another spec.
+async function showComposer(page) {
+  await expect(page.getByTestId("hero-title")).toBeVisible();
+  if (await page.getByTestId("toggle-story").isVisible()) await page.getByTestId("toggle-story").click();
+}
+
 test("interface language switches and is remembered", async ({ page }) => {
   await page.goto("/app/");
+  await showComposer(page);
   const html = page.locator("html");
   await expect(page.getByTestId("app-shell")).toBeVisible();
   await expect(html).toHaveAttribute("lang", "en");
@@ -58,6 +65,7 @@ test("interface language switches and is remembered", async ({ page }) => {
   await page.getByTestId("locale-option-zh-CN").getByRole("radio").press("ArrowLeft");
   await expect(html).toHaveAttribute("lang", "en");
   await expect(page.getByTestId("locale-option-en").getByRole("radio")).toBeFocused();
+  await showComposer(page);
   await expect(page.getByTestId("hero-title")).toHaveText(englishHeading);
 });
 
@@ -125,8 +133,8 @@ test("fonts are served by the app and licence notices ship with them", async ({ 
 
 test("a Shape story starts from one sentence and opens in Ideate", async ({ page }) => {
   await page.goto("/app/");
-  await expect(page.getByTestId("path-shape")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("path-write")).toHaveAttribute("aria-pressed", "false");
+  await showComposer(page);
+  await expect(page.getByTestId("story-focus-select")).toHaveValue("shape");
   await page.getByTestId("premise-input").fill("A mapmaker receives an unsigned map.");
   await page.getByTestId("begin-button").click();
 
@@ -168,9 +176,9 @@ test("a Shape story starts from one sentence and opens in Ideate", async ({ page
 
 test("a Write story keeps its own language and opens in Write", async ({ page }) => {
   await page.goto("/app/");
-  await page.getByTestId("path-write").click();
-  await expect(page.getByTestId("path-write")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("path-shape")).toHaveAttribute("aria-pressed", "false");
+  await showComposer(page);
+  await page.getByTestId("story-focus-select").selectOption("write");
+  await expect(page.getByTestId("story-focus-select")).toHaveValue("write");
   // English interface, Chinese story.
   await page.getByTestId("story-language-select").selectOption("zh-CN");
   await page.getByTestId("premise-input").fill("守灯人收到未来寄来的求救信。");
@@ -220,4 +228,21 @@ test("home and story pages have no sideways scroll on a phone", async ({ page, r
   await page.goto(`/app/works/${workId}/write`);
   await expect(page.getByTestId("manuscript")).toBeVisible();
   expect(await noSidewaysScroll(page)).toBeTruthy();
+});
+
+test("recent story resumes its chapter and switching views preserves the draft", async ({ page, request }) => {
+  const { work } = await (await request.post("/api/works/samples", { data: { language: "en" } })).json();
+  await page.goto("/app/");
+  await expect(page.getByTestId("hero-title")).toHaveText(work.title);
+  const toggle = page.getByTestId("toggle-story");
+  await toggle.click();
+  await page.getByTestId("premise-input").fill("A letter in a bottle");
+  await toggle.click();
+  await toggle.click();
+  await expect(page.getByTestId("premise-input")).toHaveValue("A letter in a bottle");
+  await toggle.click();
+  const recent = (await (await request.get("/api/works")).json()).works[0];
+  await page.getByTestId("resume-story").click();
+  await expect(page.getByTestId("manuscript-editor")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("chapter")).toBe(recent.lastEditedChapter.id);
 });

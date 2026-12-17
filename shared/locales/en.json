@@ -11,11 +11,20 @@
     "signIn": "Sign in"
   },
   "home": {
+    "import": "Import",
+    "cancel": "Cancel",
+    "explore": "Explore a sample story",
+    "continueWriting": "Continue writing",
+    "resume": "Pick up where you left off",
+    "newStory": "New story",
+    "welcome": "Welcome to $t(brand.name)",
+    "library": "Library",
+    "index": "Home",
     "eyebrow": "A new story",
-    "heading": "What tale shall we tell?",
+    "heading": "Write your first story",
     "tagline": "Start with one sentence and see where the story takes you.",
     "premiseLabel": "In a sentence, what is it about?",
-    "premisePlaceholder": "A mapmaker receives an unsigned map drawn in her lost sister's hand.",
+    "premisePlaceholder": "A character, a place, a line of dialogue…",
     "storyLanguage": "Written in",
     "beginHeading": "How would you like to begin?",
     "shape": {
@@ -30,7 +39,7 @@
       "body": "Go straight to the editor to draft a chapter or continue writing.",
       "opens": "Opens in Write"
     },
-    "begin": "Begin",
+    "begin": "Start writing",
     "beginning": "Opening your story…",
     "changeLater": "You can change this for any story, at any time.",
     "libraryHeading": "Your library",

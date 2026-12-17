@@ -123,7 +123,7 @@ for (const profile of [
       await page.getByTestId(`locale-option-${profile.locale}`).click();
       await expect(page.locator("html")).toHaveAttribute("lang", profile.locale);
       await page.getByTestId("premise-input").fill(premise);
-      await page.getByTestId(`path-${profile.focus}`).click();
+      await page.getByTestId("story-focus-select").selectOption(profile.focus);
       await page.getByTestId("story-language-select").selectOption(profile.language);
       await page.getByTestId("begin-button").click();
       await expect(page.locator("#account-title")).toHaveText(profile.heading);
@@ -151,7 +151,7 @@ for (const profile of [
       await expect(confirmation.getByTestId("home-error")).toBeVisible();
       await expect(confirmation.getByTestId("premise-input")).toHaveValue(premise);
       await expect(confirmation.getByTestId("story-language-select")).toHaveValue(profile.language);
-      await expect(confirmation.getByTestId(`path-${profile.focus}`)).toHaveAttribute("aria-pressed", "true");
+      await expect(confirmation.getByTestId("story-focus-select")).toHaveValue(profile.focus);
 
       const section = profile.focus === "write" ? "write" : "ideate";
       await confirmation.getByTestId("begin-button").click();
